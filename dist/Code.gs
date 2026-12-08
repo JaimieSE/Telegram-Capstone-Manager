@@ -573,7 +573,9 @@ function groupMembers_(db, chat) {
 }
 
 function groupTasks_(db, chat) {
-  return db.all('Tasks').map(([, task]) => task).filter(task => task.chat === chat);
+  // Tasks from the first release stored their date as `deadline`.
+  return db.all('Tasks').map(([, task]) => task.due || !task.deadline ? task : {...task, due:task.deadline})
+    .filter(task => task.chat === chat);
 }
 
 function openTasks_(db, chat) {
@@ -589,6 +591,7 @@ function officialDeadlines_(db, chat, today) {
 
 function taskById_(db, chat, id) {
   const task = db.get('Tasks', String(id).toUpperCase());
+  if (task && !task.due && task.deadline) task.due = task.deadline;
   return task?.chat === chat ? task : null;
 }
 

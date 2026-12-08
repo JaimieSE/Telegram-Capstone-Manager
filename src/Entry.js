@@ -107,33 +107,112 @@ function doPost(e) {
   if (!event) return response();
   locked_(() => {
     const db = database_(config);
-    recoverEvents_(db, config);
-    acceptEvent_(db, config, event);
+    if (event.migrateTo) {
+      migrateGroup_(db, config, event.chat, event.migrateTo);
+    } else {
+      if (event.command === 'setup') claimGroup_(db, config, event);
+      recoverEvents_(db, config);
+      acceptEvent_(db, config, event);
+    }
     deliver_(db, config, 3);
   });
   return response();
+}
+
+// /setup from the configured admin moves the bot to the group (or topic) it is sent in.
+// No editor steps are needed: the webhook is not tied to a group.
+function claimGroup_(db, config, event) {
+  if (event.user !== config.ADMIN_ID) return;
+  if (event.chat !== config.GROUP_ID) {
+    const previous = config.GROUP_ID;
+    PropertiesService.getScriptProperties().setProperty('GROUP_ID', event.chat);
+    config.GROUP_ID = event.chat;
+    if (previous) {
+      const old = db.get('Settings', 'group:' + previous);
+      if (old) db.put('Settings', 'group:' + previous, {...old, active:false});
+    }
+    audit_(db, event, 'setup', previous || '', Date.now());
+  }
+  db.put('Settings', 'group:' + event.chat, {...db.get('Settings', 'group:' + event.chat),
+    active:true, thread:event.thread || null});
+  const key = event.chat + ':' + event.user;
+  db.put('Members', key, {...db.get('Members', key), chat:event.chat, user:event.user, role:'admin',
+    name:event.name || 'Project administrator', username:event.username || ''});
+  event.rights = botRights_(config, event.chat);
+}
+
+function botRights_(config, chat) {
+  const botId = String(config.BOT_TOKEN || '').split(':')[0];
+  const result = telegram_(config, 'getChatMember', {chat_id:chat, user_id:Number(botId)});
+  const member = result.ok ? result.result : {};
+  const admin = member.status === 'administrator';
+  return {admin, delete:admin && !!member.can_delete_messages, pin:admin && !!member.can_pin_messages};
+}
+
+// Telegram gives a group a new ID when it becomes a supergroup. Follow it automatically.
+function migrateGroup_(db, config, from, to) {
+  if (from !== config.GROUP_ID || !/^-\d+$/.test(to)) return;
+  PropertiesService.getScriptProperties().setProperty('GROUP_ID', to);
+  config.GROUP_ID = to;
+  for (const [, member] of db.all('Members')) {
+    if (member.chat === from) db.put('Members', to + ':' + member.user, {...member, chat:to});
+  }
+  for (const [, task] of db.all('Tasks')) {
+    if (task.chat === from) db.put('Tasks', task.id, {...task, chat:to, card:'', cardJob:''});
+  }
+  for (const [, item] of db.all('Deadlines')) {
+    if (item.chat === from) db.put('Deadlines', item.id, {...item, chat:to, note:'', noteJob:''});
+  }
+  for (const name of ['schedule']) {
+    const value = db.get('Settings', name + ':' + from);
+    if (value) db.put('Settings', name + ':' + to, value);
+  }
+  db.put('Settings', 'group:' + from, {...db.get('Settings', 'group:' + from), active:false});
+  db.put('Settings', 'group:' + to, {active:true, thread:null});
+  refreshDashboard_(db, to, Date.now(), 'migrate');
+}
+
+// Editor helper: one log line with everything needed to confirm the bot is live.
+function setupStatus() {
+  const config = requireOwner_();
+  const hook = telegram_(config, 'getWebhookInfo', {});
+  const rights = config.GROUP_ID ? botRights_(config, config.GROUP_ID) : null;
+  console.log(JSON.stringify({group:config.GROUP_ID, admin:config.ADMIN_ID, rights,
+    webhook:!!hook.result?.url, pending:hook.result?.pending_update_count,
+    lastErrorStatus:String(hook.result?.last_error_message || '').match(/\b[345]\d{2}\b/)?.[0] || null,
+    triggers:ScriptApp.getProjectTriggers().map(trigger => trigger.getHandlerFunction())}));
 }
 
 function normalizeEvent_(update, config) {
   const callback = update?.callback_query;
   const message = callback?.message || update?.message;
   const from = callback?.from || message?.from;
-  if (!Number.isSafeInteger(update?.update_id) || !from || from.is_bot || message?.sender_chat ||
-      !['group','supergroup'].includes(message?.chat?.type) ||
-      String(message.chat.id) !== config.GROUP_ID) return null;
-  const original = message.reply_to_message;
+  if (!Number.isSafeInteger(update?.update_id) || !message || !['group','supergroup'].includes(message.chat?.type)) return null;
+  const chat = String(message.chat.id);
+  if (message.migrate_to_chat_id && chat === config.GROUP_ID) {
+    return {id:'u' + update.update_id, chat, migrateTo:String(message.migrate_to_chat_id)};
+  }
+  if (!from || from.is_bot || message.sender_chat) return null;
   const text = callback ? callback.data : message.text;
   if (typeof text !== 'string' || text.length > 4096) return null;
   const command = !callback && text.match(/^\/([a-z_]+)(?:@([\w]+))?(?:\s|$)/i);
   if (command && command[2] && command[2].toLowerCase() !== (config.BOT_USERNAME || '').toLowerCase()) return null;
+  const name = command?.[1]?.toLowerCase();
+  // Another group: only the configured admin's /setup is accepted, which moves the bot there.
+  if (chat !== config.GROUP_ID && !(name === 'setup' && String(from.id) === config.ADMIN_ID)) return null;
+  const original = message.reply_to_message;
   if (!callback && !command && !(original?.from?.is_bot &&
       original.from.username?.toLowerCase() === (config.BOT_USERNAME || '').toLowerCase())) return null;
-  return {id:'u' + update.update_id, chat:String(message.chat.id), user:String(from.id),
+  const author = original?.from && !original.from.is_bot ? original.from : null;
+  return {id:'u' + update.update_id, chat, user:String(from.id),
     name:[from.first_name, from.last_name].filter(Boolean).join(' ').slice(0,100),
+    username:from.username || '',
     thread:message.is_topic_message && message.message_thread_id > 1 ? message.message_thread_id : undefined,
     message:String(message.message_id), callbackId:callback?.id, text,
-    command:command?.[1]?.toLowerCase(), args:command ? text.slice(command[0].length).trim() : '',
-    source:original?.text || original?.caption || '', replyTo:String(original?.message_id || '')};
+    command:name, args:command ? text.slice(command[0].length).trim() : '',
+    source:original?.text || original?.caption || '', replyTo:String(original?.message_id || ''),
+    sourceUser:author ? String(author.id) : '', sourceUsername:author?.username || '',
+    sourceName:author ? [author.first_name, author.last_name].filter(Boolean).join(' ').slice(0,100) : ''};
 }
 
 function acceptEvent_(db, config, event) {
@@ -148,11 +227,13 @@ function acceptEvent_(db, config, event) {
   if (!writes) {
     if (!botInput_(db, config, group, event)) return;
     const transaction = new EventWrites(db);
-    if (!event.callbackId) {
+    notice = handleEvent_(transaction, event, at);
+    // The input is removed only after it has been recorded. The delete job is committed in the same
+    // journal entry as the record and is delivered after the Sheet write is flushed.
+    if (!event.callbackId && !event.keep) {
       enqueue_(transaction, 'delete:' + event.id, event.chat, '', {method:'deleteMessage',
         params:{message_id:Number(event.message)}});
     }
-    notice = handleEvent_(transaction, event, at);
     writes = [...transaction.writes.values()];
     db.put('ProcessedUpdates', event.id, {state:'pending', at, event, writes});
     SpreadsheetApp.flush();
@@ -164,7 +245,7 @@ function acceptEvent_(db, config, event) {
 }
 
 function botInput_(db, config, group, event) {
-  if (event.command === 'identify') return event.user === config.ADMIN_ID;
+  if (event.command === 'identify' || event.command === 'setup') return event.user === config.ADMIN_ID;
   if ((group.thread || null) !== (event.thread || null)) return false;
   if (event.callbackId) return /^(?:c:|p:)/.test(event.text);
   if (event.command) return BOT_COMMANDS.has(event.command);

@@ -1,5 +1,15 @@
 const TABLES = ['Tasks','Members','ProgressHistory','Checkins','Settings',
-  'ConversationStates','ProcessedUpdates','ScheduledJobs','AuditLogs'];
+  'ConversationStates','ProcessedUpdates','ScheduledJobs','AuditLogs','Deadlines'];
+
+function ensureTable_(spreadsheet, name) {
+  let sheet = spreadsheet.getSheetByName(name);
+  if (!sheet) sheet = spreadsheet.insertSheet(name);
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, 2).setValues([['Key','Record (JSON)']]);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
 
 class Store {
   constructor(spreadsheet) {
@@ -9,7 +19,8 @@ class Store {
 
   table(name) {
     if (!this.loaded[name]) {
-      const sheet = this.spreadsheet.getSheetByName(name);
+      // Tabs added in later releases are created on first use, so no re-initialization is needed.
+      const sheet = this.spreadsheet.getSheetByName(name) || ensureTable_(this.spreadsheet, name);
       const rows = sheet.getLastRow() > 1
         ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getValues() : [];
       this.loaded[name] = {sheet, rows: new Map(rows.map(([key, value], index) =>

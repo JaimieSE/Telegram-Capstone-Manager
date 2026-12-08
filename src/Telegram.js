@@ -21,16 +21,24 @@ function telegram_(config, method, payload) {
 
 function enqueue_(db, key, chat, text, options = {}) {
   if (db.get('ScheduledJobs', key)) return;
-  const {background = false, effect, method = 'sendMessage', params = {},
+  const {background = false, effect, method = 'sendMessage', params = {}, next, ttl,
     thread = db.get('Settings', 'group:' + chat)?.thread} = options;
   db.put('ScheduledJobs', key, {kind:'outbox', state:'pending', chat, method, background,
-    effect, payload:{chat_id:chat, ...(text ? {text} : {}),
+    effect, ttl, next, payload:{chat_id:chat, ...(text ? {text} : {}),
       ...(method === 'sendMessage' && thread ? {message_thread_id:thread} : {}), ...params}, at:Date.now()});
 }
 
-function reply_(db, event, text, options) {
-  enqueue_(db, 'reply:' + event.id, event.chat, text, {...options, thread:event.thread || null,
-    params:{disable_notification:true,...options?.params}});
+function removeMessage_(db, chat, message, delay = 0) {
+  if (!message) return;
+  enqueue_(db, 'delete:' + chat + ':' + message, chat, '', {method:'deleteMessage',
+    next:delay ? Date.now() + delay : undefined, params:{message_id:Number(message)}});
+}
+
+// Silent reply in the sender's topic. ttl removes it again so help and notices do not pile up.
+function reply_(db, event, text, options = {}) {
+  enqueue_(db, 'reply:' + event.id, event.chat, text, {ttl:SHORT_TTL, ...options,
+    thread:event.thread || null,
+    params:{disable_notification:true, parse_mode:'HTML', ...options.params}});
 }
 
 function deliver_(db, config, limit, now = Date.now()) {
@@ -55,36 +63,30 @@ function deliver_(db, config, limit, now = Date.now()) {
         continue;
       }
     }
-    if (job.effect?.type === 'checkin') {
-      const check = db.get('Checkins', job.effect.key);
-      const task = check && db.get('Tasks', check.task);
-      if (!task || task.status !== 'open' || task.version !== check.version ||
-          !['waiting','remark'].includes(check.status) || check.week !== weekOf_(date) ||
-          (!job.effect.follow && check.status !== 'waiting')) {
+    if (job.effect?.type === 'slot') {
+      const record = db.get(job.effect.table, job.effect.key);
+      if (!record || record[job.effect.field + 'Job'] !== key) {
         db.put('ScheduledJobs', key, {...job, state:'skipped'});
         continue;
       }
     }
-    if (job.effect?.type === 'checkinEdit') {
-      const check = db.get('Checkins', job.effect.key);
-      const task = check && db.get('Tasks', check.task);
-      if (check?.status !== job.effect.status || task?.version !== check?.version) {
-        db.put('ScheduledJobs', key, {...job, state:'skipped'});
-        continue;
-      }
-    }
-    if (job.effect?.type === 'deadline') {
+    if (job.effect?.type === 'cardEdit') {
       const task = db.get('Tasks', job.effect.task);
-      if (!task || task.status !== 'open' || task.version !== job.effect.version ||
-          task.deadline !== job.effect.deadline || task.deadline <= date) {
+      if (!task?.card || task.card !== String(job.payload.message_id)) {
         db.put('ScheduledJobs', key, {...job, state:'skipped'});
         continue;
       }
+      // Always send the latest card text, even if several edits were queued.
+      const card = cardMessage_(db, task, now);
+      job.payload = {...job.payload, text:card.text, reply_markup:card.markup};
     }
     if (job.effect?.type === 'dashboard' || job.effect?.type === 'dashboardEdit') {
       if (db.get('Settings', 'dashboard:' + job.chat)?.pending !== key) {
         db.put('ScheduledJobs', key, {...job, state:'skipped'});
         continue;
+      }
+      if (job.effect.type === 'dashboardEdit') {
+        job.payload = {...job.payload, text:dashboardText_(db, job.chat, now)};
       }
     }
     if (limit <= 0 || meter.fetch >= FETCH_BUDGET) break;
@@ -121,17 +123,23 @@ function deliver_(db, config, limit, now = Date.now()) {
 
 function applyDelivery_(db, job, key, result) {
   const effect = job.effect;
+  const message = result?.message_id ? String(result.message_id) : '';
+  if (job.ttl && message) removeMessage_(db, job.chat, message, job.ttl);
   if (!effect) return;
   if (effect.type === 'prompt') {
     const state = db.get('ConversationStates', effect.key);
     if (state?.promptKey === key) {
-      db.put('ConversationStates', effect.key, {...state, prompt: String(result.message_id)});
+      db.put('ConversationStates', effect.key, {...state, prompt:message});
     }
   }
-  if (effect.type === 'checkin') {
-    const check = db.get('Checkins', effect.key);
-    db.put('Checkins', effect.key, {...check,
-      [effect.follow ? 'followPrompt' : 'prompt']:String(result.message_id)});
+  if (effect.type === 'slot') {
+    const record = db.get(effect.table, effect.key);
+    if (record?.[effect.field + 'Job'] !== key) return;
+    db.put(effect.table, effect.key, {...record, [effect.field]:message});
+    // A completed card is tidied away later; the record stays in the Sheet and on the board.
+    if (effect.table === 'Tasks' && record.status !== 'open') {
+      removeMessage_(db, job.chat, message, CLEANUP_AFTER);
+    }
   }
   if (effect.type === 'dashboardEdit') {
     const record = db.get('Settings', effect.key);
@@ -140,9 +148,8 @@ function applyDelivery_(db, job, key, result) {
   if (effect.type === 'dashboard') {
     const record = db.get('Settings', 'dashboard:' + job.chat);
     if (record?.pending !== key) return;
-    const message = String(result.message_id);
     enqueue_(db, 'pin:' + key, job.chat, '', {method:'pinChatMessage',
-      params:{message_id:message, disable_notification:true}});
+      params:{message_id:Number(message), disable_notification:true}});
     db.put('Settings', 'dashboard:' + job.chat, {message, text:job.payload.text});
   }
 }

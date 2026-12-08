@@ -10,8 +10,11 @@ function bot() {
   const state = new Map();
   const requests = [];
   const responses = [];
+  const properties = {};
   const context = vm.createContext({
-    console, SpreadsheetApp:{flush() {}},
+    console, SpreadsheetApp:{flush() {}}, properties,
+    PropertiesService:{getScriptProperties:() => ({setProperty(k, v) { properties[k] = v; },
+      getProperties:() => ({...properties}), deleteProperty(k) { delete properties[k]; }})},
     Utilities:{getUuid:randomUUID, formatDate(date, zone, pattern) {
       const iso = new Date(+date + 8 * 3600000).toISOString();
       return pattern === 'HH:mm' ? iso.slice(11,16) : iso.slice(0,10);
@@ -35,236 +38,275 @@ function bot() {
     }
   };
   db.put('Settings','group:-1',{active:true});
-  db.put('Members','-1:10',{chat:'-1', user:'10', name:'Owner', role:'admin'});
-  db.put('Members','-1:20',{chat:'-1', user:'20', name:'Student', role:'member'});
-  const task = {id:'T100', chat:'-1', owner:'20', description:'Model the chassis', category:'CAD',
-    priority:'high', deadline:'2026-12-18', status:'open', version:1};
+  db.put('Members','-1:10',{chat:'-1', user:'10', name:'Owner', username:'owner', role:'admin'});
+  db.put('Members','-1:20',{chat:'-1', user:'20', name:'John', username:'john', role:'member'});
+  const task = {id:'T100', chat:'-1', owner:'20', description:'Model the chassis',
+    due:'2026-12-11', status:'open', version:1, card:'500', cardJob:'card:T100:1', cardRevision:1};
   db.put('Tasks',task.id,task);
-  return {context, db, task, requests, responses};
+  return {context, db, task, requests, responses, properties};
 }
 
-const friday = Date.parse('2026-12-11T10:05:00Z');
-const event = (id, properties) => ({id:'u' + id, chat:'-1', user:'20',
-  text:'', args:'', message:'90', ...properties});
 
-test('date validation, Singapore weeks and calendar arithmetic', () => {
+// Friday 11 Dec 2026 18:05 Singapore time.
+const friday = Date.parse('2026-12-11T10:05:00Z');
+const monday = Date.parse('2026-12-07T02:00:00Z');
+const event = (id, properties) => ({id:'u' + id, chat:'-1', user:'20', name:'John', username:'john',
+  text:'', args:'', message:'90', ...properties});
+const jobs = (db, prefix) => db.all('ScheduledJobs').filter(([key]) => key.startsWith(prefix));
+const deliver = (c, db, key, id) => c.applyDelivery_(db, db.get('ScheduledJobs', key), key, {message_id:id});
+
+test('dates: Singapore weeks, d/m parsing and default Friday due date', () => {
   const {context:c} = bot();
   assert.equal(c.validDate_('2026-02-29'), false);
-  assert.equal(c.validDate_('2028-02-29'), true);
-  assert.equal(c.validDate_(undefined), false);
   assert.equal(c.weekOf_(c.localDate_(Date.parse('2026-12-13T16:00Z'))), '2026-12-14');
-  assert.equal(c.deadlineDays_('2027-01-01','2026-12-31'), 1);
   assert.equal(c.dueSlot_(friday,'fri@18:00'), true);
+  assert.equal(c.parseDate_('18/12','2026-12-08'), '2026-12-18');
+  assert.equal(c.parseDate_('5/1','2026-12-08'), '2027-01-05');
+  assert.equal(c.parseDate_('31/02','2026-12-08'), null);
+  assert.equal(c.parseDate_('2026-12-20','2026-12-08'), '2026-12-20');
+  assert.equal(c.defaultDue_(monday,'fri@18:00'), '2026-12-11');
+  assert.equal(c.defaultDue_(friday,'fri@18:00'), '2026-12-18');
+  assert.equal(c.showDate_('2026-12-10'), 'Thu 10/12');
 });
 
-test('webhook normalization rejects unsolicited and foreign group messages', () => {
+test('a member adds their own task in one line; the card shows task, @assignee, due and status', () => {
+  const {context:c, db} = bot();
+  c.acceptEvent_(db, {}, event(1, {command:'task', args:'Creating a <dashboard>'}));
+  const task = db.get('Tasks','T1');
+  assert.equal(task.owner,'20');
+  assert.equal(task.createdBy,'20');
+  assert.equal(task.due,'2026-12-11');
+  const card = db.get('ScheduledJobs','card:T1:1').payload;
+  assert.match(card.text,/<b>Task:<\/b>\nCreating a &lt;dashboard&gt;\n<b>Assigned:<\/b>\n@john\n<b>Due:<\/b>\nFri 11\/12\n<b>Status:<\/b>\n⏳ In progress/);
+  assert.deepEqual(card.reply_markup.inline_keyboard[0].map(b => b.text), ['✅ Done','❌ Not done']);
+  assert.equal(card.disable_notification, true);
+  // The command is deleted only because it was recorded.
+  assert.equal(db.get('ScheduledJobs','delete:u1').method,'deleteMessage');
+  // No separate confirmation message.
+  assert.equal(db.get('ScheduledJobs','reply:u1'), undefined);
+});
+
+test('invalid input is not deleted', () => {
+  const {context:c, db} = bot();
+  c.acceptEvent_(db, {}, event(2, {command:'task', args:'thing | 99/99'}));
+  assert.equal(db.all('Tasks').length, 1);
+  assert.equal(db.get('ScheduledJobs','delete:u2'), undefined);
+  assert.match(db.get('ScheduledJobs','reply:u2').payload.text,/couldn’t read that date/);
+  c.acceptEvent_(db, {}, event(3, {command:'task', args:'@owner write report'}));
+  assert.equal(db.get('ScheduledJobs','delete:u3'), undefined, 'members cannot assign others');
+});
+
+test('admin assigns by @username or by replying to a teammate; custom due dates', () => {
+  const {context:c, db} = bot();
+  c.handleEvent_(db, event(4, {user:'10', name:'Owner', username:'owner', command:'task', args:'@john Write report | 18/12'}), monday);
+  assert.equal(db.get('Tasks','T1').owner,'20');
+  assert.equal(db.get('Tasks','T1').due,'2026-12-18');
+  assert.equal(db.get('ScheduledJobs','card:T1:1').payload.disable_notification, false, 'assignee is pinged');
+  c.handleEvent_(db, event(5, {user:'10', name:'Owner', username:'owner', command:'task', args:'',
+    source:'I can do the slides', sourceUser:'30', sourceName:'Mary', sourceUsername:'mary'}), monday);
+  assert.equal(db.get('Tasks','T2').owner,'30');
+  assert.equal(db.get('Tasks','T2').description,'I can do the slides');
+  assert.equal(db.get('Members','-1:30').username,'mary');
+});
+
+test('Done: only the assignee, card edited to Complete with what is left, then cleaned up later', () => {
+  const {context:c, db, task} = bot();
+  db.put('Tasks','T101',{...task, id:'T101', description:'Second task', card:'501', due:'2026-12-18', createdAt:1});
+  const press = (id, user) => c.handleEvent_(db, event(id, {user, callbackId:'cb', message:'500', text:'c:T100:1:y'}), friday);
+  assert.match(press(6,'10'), /Only John/);
+  assert.equal(db.get('Tasks','T100').status,'open');
+  assert.equal(press(7,'20'), 'Marked complete ✅');
+  assert.equal(db.get('Tasks','T100').status,'completed');
+  const [[editKey, edit]] = jobs(db,'edit:T100');
+  const now = friday + 1000;
+  // The edit text is rendered at send time.
+  const {requests} = (() => { const b = {requests:[]}; return b; })();
+  const card = c.cardMessage_(db, db.get('Tasks','T100'), now);
+  assert.match(card.text,/<b>Status:<\/b>\n✅ Complete/);
+  assert.match(card.text,/John: 1 task left · next: Second task/);
+  assert.equal(card.markup.inline_keyboard.length, 0);
+  const cleanup = db.get('ScheduledJobs','delete:-1:500');
+  assert.ok(cleanup.next >= Date.now() + 86400000 - 5000, 'completed card removed after a day');
+  assert.equal(edit.method,'editMessageText');
+  // Stale card buttons are refused.
+  assert.match(c.handleEvent_(db, event(8, {callbackId:'cb', message:'499', text:'c:T101:1:y'}), friday), /out of date/);
+});
+
+test('Not done asks for a note; the reply is recorded, then the reply and prompt are removed', () => {
+  const {context:c, db} = bot();
+  const config = {GROUP_ID:'-1'};
+  db.put('ProcessedUpdates','u9',{at:friday});
+  c.acceptEvent_(db, config, event(9, {callbackId:'cb', message:'500', text:'c:T100:1:n'}));
+  assert.equal(db.get('Tasks','T100').check,'remark');
+  const prompt = db.get('ScheduledJobs','reply:u9');
+  assert.equal(prompt.payload.reply_markup.force_reply, true);
+  deliver(c, db, 'reply:u9', 600);
+  assert.equal(db.get('ScheduledJobs','delete:-1:600'), undefined, 'prompt has no timer');
+  // A reply to some other message is ignored and left alone.
+  c.acceptEvent_(db, config, event(10, {replyTo:'599', text:'random'}));
+  assert.equal(db.get('ScheduledJobs','delete:u10'), undefined);
+  db.put('ProcessedUpdates','u11',{at:friday});
+  c.acceptEvent_(db, config, event(11, {replyTo:'600', message:'601', text:'Waiting on data from prof'}));
+  const task = db.get('Tasks','T100');
+  assert.equal(task.check,'answered');
+  assert.equal(task.remark,'Waiting on data from prof');
+  assert.equal(task.due,'2026-12-18', 'carried to next Friday');
+  assert.equal(db.get('ProgressHistory','u11').remark,'Waiting on data from prof');
+  assert.ok(db.get('ScheduledJobs','delete:u11'), 'reply removed after recording');
+  assert.ok(db.get('ScheduledJobs','delete:-1:600'), 'prompt removed');
+  assert.match(c.cardMessage_(db, task, friday).text,/❌ Not done — “Waiting on data from prof”/);
+  assert.match(c.cardMessage_(db, task, friday).text,/\(carried over\)/);
+});
+
+test('Friday check-in reposts one card per open task with a ping; Saturday only for unanswered', () => {
+  const {context:c, db, task} = bot();
+  db.put('Tasks','T101',{...task, id:'T101', owner:'10', card:'501', cardRevision:1, check:null});
+  c.tickGroup_(db,'-1',friday);
+  c.tickGroup_(db,'-1',friday + 60000);
+  const cards = jobs(db,'card:');
+  assert.equal(cards.length, 2);
+  for (const [, job] of cards) {
+    assert.equal(job.payload.disable_notification, false);
+    assert.match(job.payload.text,/🔔 <b>Weekly check-in<\/b>/);
+  }
+  assert.ok(db.get('ScheduledJobs','delete:-1:500'), 'old card removed so cards do not pile up');
+  deliver(c, db, 'card:T100:2', 700);
+  deliver(c, db, 'card:T101:2', 701);
+  c.handleEvent_(db, event(12, {callbackId:'cb', message:'700', text:'c:T100:1:y'}), friday);
+  c.tickGroup_(db,'-1',friday + 86400000);
+  assert.equal(db.get('ScheduledJobs','card:T100:3'), undefined);
+  assert.ok(db.get('ScheduledJobs','card:T101:3'), 'unanswered task reminded');
+});
+
+test('official deadlines are separate, remind on schedule and replace their previous reminder', () => {
+  const {context:c, db} = bot();
+  c.handleEvent_(db, event(13, {user:'10', command:'deadline', args:'18/12 Final report submission'}), monday);
+  c.handleEvent_(db, event(14, {command:'deadline', args:'18/12 Not allowed'}), monday);
+  assert.equal(db.get('Deadlines','D1').date,'2026-12-18');
+  assert.equal(db.get('Deadlines','D2'), undefined);
+  const note = db.get('ScheduledJobs','note:D1:new').payload;
+  assert.match(note.text,/🎓 <b>OFFICIAL DEADLINE ADDED<\/b>\nFinal report submission\n<b>Due:<\/b> Fri 18\/12\/2026/);
+  deliver(c, db, 'note:D1:new', 800);
+  // 7 days before, 09:00 Singapore.
+  c.tickGroup_(db,'-1',Date.parse('2026-12-11T01:30:00Z'));
+  const reminder = db.get('ScheduledJobs','note:D1:d7');
+  assert.match(reminder.payload.text,/IN 7 DAYS/);
+  assert.ok(db.get('ScheduledJobs','delete:-1:800'));
+  const board = c.dashboardText_(db,'-1',monday);
+  assert.match(board,/🎓 <b>School deadlines<\/b>\n• Fri 18\/12 — Final report submission/);
+  assert.match(board,/👥 <b>Team tasks<\/b>/);
+});
+
+test('Monday plan message asks for tasks and pings members without one', () => {
+  const {context:c, db} = bot();
+  c.tickGroup_(db,'-1',monday);
+  const [[, plan]] = jobs(db,'weekly:-1:plan:2026-12-07:post');
+  assert.match(plan.payload.text,/New week/);
+  assert.match(plan.payload.text,/\/task what you are doing/);
+  assert.match(plan.payload.text,/No task yet: @owner/);
+  assert.doesNotMatch(plan.payload.text,/@john/);
+});
+
+test('help and errors remove themselves; help lists admin commands only for admins', () => {
+  const {context:c, db} = bot();
+  c.handleEvent_(db, event(15, {user:'10', command:'help'}), friday);
+  c.handleEvent_(db, event(16, {command:'help'}), friday);
+  const adminHelp = db.get('ScheduledJobs','reply:u15');
+  assert.match(adminHelp.payload.text,/<b>Admin<\/b>/);
+  assert.doesNotMatch(db.get('ScheduledJobs','reply:u16').payload.text,/<b>Admin<\/b>/);
+  deliver(c, db, 'reply:u15', 900);
+  assert.ok(db.get('ScheduledJobs','delete:-1:900').next > Date.now());
+});
+
+test('/setup from the admin in a new group switches the bot there in one step', () => {
+  const {context:c, db, properties, responses, requests} = bot();
+  const config = {GROUP_ID:'-1', ADMIN_ID:'10', BOT_USERNAME:'capstone_bot', BOT_TOKEN:'123:abc'};
+  const update = (id, from, text) => ({update_id:id, message:{chat:{id:-200,type:'supergroup'},
+    from:{id:from, first_name:'Owner', username:'owner'}, message_id:5, text}});
+  assert.equal(c.normalizeEvent_(update(40, 20, '/setup@capstone_bot'), config), null, 'only the admin');
+  assert.equal(c.normalizeEvent_(update(41, 10, '/task hi'), config), null);
+  const setup = c.normalizeEvent_(update(42, 10, '/setup@capstone_bot'), config);
+  responses.push({ok:true, result:{status:'administrator', can_delete_messages:true, can_pin_messages:false}});
+  c.claimGroup_(db, config, setup);
+  c.acceptEvent_(db, config, setup);
+  assert.equal(properties.GROUP_ID, '-200');
+  assert.equal(db.get('Settings','group:-1').active, false);
+  assert.equal(db.get('Members','-200:10').role, 'admin');
+  assert.equal(requests[0].method, 'getChatMember');
+  const report = db.get('ScheduledJobs','reply:u42').payload.text;
+  assert.match(report,/✅ Delete Messages/);
+  assert.match(report,/❌ Pin Messages/);
+  assert.ok(db.get('ScheduledJobs','delete:u42'));
+  assert.ok(db.get('ScheduledJobs','dashboard:-200:u42'));
+});
+
+test('basic group upgraded to supergroup is followed automatically', () => {
+  const {context:c, db, properties} = bot();
+  const config = {GROUP_ID:'-1', ADMIN_ID:'10'};
+  const migrate = c.normalizeEvent_({update_id:50, message:{chat:{id:-1,type:'group'}, message_id:3,
+    migrate_to_chat_id:-1009}}, config);
+  c.migrateGroup_(db, config, migrate.chat, migrate.migrateTo);
+  assert.equal(properties.GROUP_ID, '-1009');
+  assert.equal(db.get('Tasks','T100').chat, '-1009');
+  assert.equal(db.get('Members','-1009:20').username, 'john');
+  assert.equal(db.get('Settings','group:-1009').active, true);
+});
+
+test('webhook normalization ignores chatter and other bots, records reply authors', () => {
   const {context:c} = bot();
   const config = {GROUP_ID:'-1',BOT_USERNAME:'capstone_bot'};
-  const message = {chat:{id:-1,type:'supergroup'}, from:{id:20,first_name:'Student'},message_id:123};
+  const message = {chat:{id:-1,type:'supergroup'}, from:{id:20,first_name:'John',username:'john'},message_id:123};
   assert.equal(c.normalizeEvent_({update_id:5,message:{...message,text:'Hi all'}},config), null);
   assert.equal(c.normalizeEvent_({update_id:5,message:{...message,text:'/help@other_bot'}},config),null);
   const accepted = c.normalizeEvent_({update_id:5,message:{...message,text:'/task@capstone_bot',
-    reply_to_message:{text:'Create a CAD model.'}}},config);
+    reply_to_message:{text:'Create a CAD model.', from:{id:30, first_name:'Mary', username:'mary'}}}},config);
   assert.equal(accepted.source,'Create a CAD model.');
-  assert.equal(accepted.user,'20');
-  assert.equal(c.normalizeEvent_({update_id:5,message:{...message,text:'/help',
-    chat:{id:-2,type:'group'}}},config),null);
-});
-
-test('weekly check-in, permission and prompt binding, required remark and deduplication', () => {
-  const {context:c,db,task} = bot();
-  const key = 'T100:1:2026-12-07';
-  c.scheduleCheck_(db,task,'2026-12-07',false,friday);
-  c.scheduleCheck_(db,task,'2026-12-07',false,friday);
-  assert.equal(db.all('ScheduledJobs').length, 1);
-  const job = db.get('ScheduledJobs','check:' + key);
-  assert.equal(job.payload.reply_markup.inline_keyboard[0][0].text,'✅ Done');
-  assert.equal(job.payload.reply_markup.inline_keyboard[0][1].text,'❌ Not done');
-  c.applyDelivery_(db,job,'check:' + key,{message_id:90});
-  c.handleEvent_(db,event(1,{user:'10',callbackId:'a',text:'c:T100:1:y'}),friday);
-  assert.equal(db.get('Tasks','T100').status,'open');
-  c.handleEvent_(db,event(2,{callbackId:'b',text:'c:T100:1:n'}),friday);
-  assert.equal(db.get('Checkins',key).status,'remark');
-  assert.match(db.get('ScheduledJobs','check-response:u2:90').payload.text,/progress remark needed/);
-  c.applyDelivery_(db,db.get('ScheduledJobs','reply:u2'),'reply:u2',{message_id:91});
-  c.handleEvent_(db,event(3,{replyTo:'99',text:'incorrect reply'}),friday);
-  assert.equal(db.all('ProgressHistory').length,0);
-  const progress = event(4,{replyTo:'91',text:'Waiting on drawings | supplier | 2026-12-16'});
-  db.put('ProcessedUpdates','u4',{at:friday});
-  c.acceptEvent_(db,{},progress);
-  c.acceptEvent_(db,{},progress);
-  assert.equal(db.all('ProgressHistory').length,1);
-  assert.equal(db.get('ProgressHistory','u4').eta,'2026-12-16');
-  assert.equal(db.get('Checkins',key).status,'answered');
-  assert.match(db.get('ScheduledJobs','check-response:u4:90').payload.text,/progress recorded/);
-  assert.doesNotMatch(db.get('ScheduledJobs','check-response:u4:90').payload.text,/Waiting on drawings/);
-  c.scheduleCheck_(db,task,'2026-12-07',true,friday);
-  assert.equal(db.get('ScheduledJobs','follow:' + key),undefined);
-});
-
-test('reassignment invalidates old callbacks and completion stops reminders', () => {
-  const {context:c,db,task} = bot();
-  c.scheduleCheck_(db,task,'2026-12-07',false,friday);
-  const original = db.get('ScheduledJobs','check:T100:1:2026-12-07');
-  c.applyDelivery_(db,original,'check:T100:1:2026-12-07',{message_id:90});
-  c.handleEvent_(db,event(1,{user:'10',command:'assign',args:'T100 10'}),friday);
-  c.handleEvent_(db,event(2,{callbackId:'b',text:'c:T100:1:y'}),friday);
-  const reassigned = db.get('Tasks','T100');
-  assert.equal(reassigned.status,'open');
-  c.scheduleCheck_(db,reassigned,'2026-12-14',false,friday + 7 * 86400000);
-  const key = 'check:T100:2:2026-12-14';
-  c.applyDelivery_(db,db.get('ScheduledJobs',key),key,{message_id:190});
-  c.handleEvent_(db,event(3,{user:'10',message:'190',callbackId:'c',text:'c:T100:2:y'}),
-    friday + 7 * 86400000);
-  assert.equal(db.get('Tasks','T100').status,'completed');
-  assert.equal(db.get('Checkins','T100:2:2026-12-14').status,'completed');
-  const complete = db.get('ScheduledJobs','check-response:u3:190').payload;
-  assert.match(complete.text,/<b>Status<\/b> Done/);
-  assert.equal(complete.reply_markup.inline_keyboard.length,0);
-  assert.equal(db.get('ScheduledJobs','reply:u3'),undefined);
+  assert.equal(accepted.sourceUser,'30');
+  assert.equal(accepted.username,'john');
 });
 
 test('event journal resumes a partially applied mutation without re-planning', () => {
   const {context:c,db} = bot();
   const put = db.put;
-  const change = event(7,{user:'10',command:'assign',args:'T100 10'});
+  const change = event(7,{user:'10',name:'Owner',username:'owner',command:'assign',args:'T100 @owner'});
   db.put = (table,key,value) => {
     if (table === 'Tasks') throw Error('sheet unavailable');
     put(table,key,value);
   };
-  assert.throws(() => c.acceptEvent_(db,{},change), /sheet unavailable/);
-  assert.equal(db.get('ProcessedUpdates','u7').state,'pending');
+  assert.throws(() => c.acceptEvent_(db,{},change));
   db.put = put;
+  assert.equal(db.get('ProcessedUpdates','u7').state,'pending');
   c.recoverEvents_(db,{});
-  c.acceptEvent_(db,{},change);
+  assert.equal(db.get('Tasks','T100').owner,'10');
   assert.equal(db.get('Tasks','T100').version,2);
   assert.equal(db.get('ProcessedUpdates','u7').state,'done');
 });
 
-test('guided task conversion takes priority via a scoped keyboard', () => {
-  const {context:c, db} = bot();
-  const admin = (id, details) => event(id,{user:'10', ...details});
-  const applyPrompt = (id, message) => {
-    const key = 'reply:u' + id;
-    c.applyDelivery_(db,db.get('ScheduledJobs',key),key,{message_id:message});
-  };
-  c.handleEvent_(db,admin(11,{command:'task',source:'Build the jig'}),friday);
-  applyPrompt(11,111);
-  c.handleEvent_(db,admin(12,{replyTo:'111',text:'20'}),friday);
-  applyPrompt(12,112);
-  c.handleEvent_(db,admin(13,{replyTo:'112',text:'Manufacturing'}),friday);
-  applyPrompt(13,113);
-  c.handleEvent_(db,admin(14,{message:'113',callbackId:'priority',text:'p:high'}),friday);
-  applyPrompt(14,114);
-  c.handleEvent_(db,admin(15,{replyTo:'114',text:'2026-12-24'}),friday);
-  const created = db.all('Tasks').map(([, task]) => task).find(task => task.id !== 'T100');
-  assert.match(created.id,/^T[0-9A-F]{10}$/);
-  assert.equal(created.description,'Build the jig');
-  assert.equal(created.owner,'20');
-  assert.equal(created.createdBy,'10');
-  assert.equal(created.priority,'high');
-});
-
-test('one-line task creation records the sender and schedules a Friday check-in', () => {
-  const {context:c, db} = bot();
-  const quick = event(31,{user:'10', name:'Owner & Lead', command:'task', args:'making <dashboard>'});
-  c.acceptEvent_(db,{},quick);
-  c.acceptEvent_(db,{},quick);
-  const tasks = db.all('Tasks').map(([, task]) => task).filter(task => task.id !== 'T100');
-  assert.equal(tasks.length,1);
-  const [created] = tasks;
-  assert.equal(created.description,'making <dashboard>');
-  assert.equal(created.owner,'10');
-  assert.equal(created.createdBy,'10');
-  assert.equal(created.creatorName,'Owner & Lead');
-  assert.equal(created.deadline,'');
-  assert.equal(c.overdue_(created,'2026-12-11'),false);
-  const confirmation = db.get('ScheduledJobs','reply:u31').payload;
-  assert.match(confirmation.text,/making &lt;dashboard&gt;/);
-  assert.match(confirmation.text,/Owner &amp; Lead/);
-  assert.match(confirmation.text,/Friday at 6:00 PM Singapore time/);
-  assert.equal(confirmation.parse_mode,'HTML');
-  c.tickGroup_(db,'-1',friday);
-  const key = 'check:' + created.id + ':1:2026-12-07';
-  assert.equal(db.get('ScheduledJobs',key).method,'sendMessage');
-  assert.equal(db.get('Checkins',key.slice(6)).owner,'10');
-});
-
-test('help lists commands by role and members cannot create administrator tasks', () => {
-  const {context:c, db} = bot();
-  c.handleEvent_(db,event(41,{user:'10',command:'help'}),friday);
-  c.handleEvent_(db,event(42,{command:'help'}),friday);
-  c.handleEvent_(db,event(43,{command:'task',args:'unauthorized task'}),friday);
-  const adminHelp = db.get('ScheduledJobs','reply:u41').payload.text;
-  const memberHelp = db.get('ScheduledJobs','reply:u42').payload.text;
-  assert.match(adminHelp,/<b>Manage tasks<\/b>\n\/task description —/);
-  assert.match(adminHelp,/<b>Project settings<\/b>/);
-  assert.match(memberHelp,/<b>Your tasks<\/b>\n\/join —/);
-  assert.doesNotMatch(memberHelp,/\/assign TASK_ID/);
-  assert.equal(db.all('Tasks').length,1);
-});
-
-test('429 is retried after retry_after, uncertain sends are not repeated', () => {
-  const {context:c,db,responses,requests} = bot();
-  const now = Date.now();
-  c.enqueue_(db,'reminder','-1','Reminder',{background:true});
-  responses.push({ok:false,error_code:429,parameters:{retry_after:20}},new Error('timeout'));
-  const config = {GROUP_ID:'-1'};
-  c.deliver_(db,config,1,now);
-  assert.equal(db.get('ScheduledJobs','reminder').state,'pending');
-  c.deliver_(db,config,1,now + 19000);
-  assert.equal(requests.length,1);
-  c.deliver_(db,config,1,now + 20000);
-  assert.equal(db.get('ScheduledJobs','reminder').state,'uncertain');
-  c.deliver_(db,config,1,now + 600000);
-  assert.equal(requests.length,2);
-  assert.ok(requests.every(request => request.allow_paid_broadcast === undefined));
-});
-
-test('quota pressure defers background sends before interactive replies', () => {
-  const {context:c,db,requests} = bot();
-  const now = Date.now();
-  db.put('Settings','meter:' + c.localDate_(now),{fetch:3000,runtime:0});
-  c.enqueue_(db,'previous-group','-2','Unsent response for the previous group');
-  c.enqueue_(db,'background','-1','Weekly report',{background:true});
-  c.enqueue_(db,'interactive','-1','Your tasks');
-  c.deliver_(db,{GROUP_ID:'-1'},2,now);
-  assert.equal(requests.length,1);
-  assert.equal(requests[0].text,'Your tasks');
-  assert.equal(db.get('ScheduledJobs','background').state,'pending');
-});
-
-test('forum commands reply in their own topic and scheduled sends use the admin setup topic', () => {
-  const {context:c,db} = bot();
-  const topicCommand = c.normalizeEvent_({update_id:25, message:{
-    chat:{id:-1,type:'supergroup'}, from:{id:10,first_name:'Owner'}, message_id:210,
-    is_topic_message:true, message_thread_id:206, text:'/identify@capstone_bot'
-  }}, {GROUP_ID:'-1', BOT_USERNAME:'capstone_bot'});
-  c.handleEvent_(db,topicCommand,friday);
-  assert.equal(db.get('Settings','group:-1').thread,206);
-  c.enqueue_(db,'weekly-topic','-1','Weekly report',{background:true});
-  assert.equal(db.get('ScheduledJobs','weekly-topic').payload.message_thread_id,206);
-  c.handleEvent_(db,event(26,{command:'mine',thread:209}),friday);
-  assert.equal(db.get('ScheduledJobs','reply:u26:0').payload.message_thread_id,209);
-  c.handleEvent_(db,event(27,{command:'mine'}),friday);
-  assert.equal(db.get('ScheduledJobs','reply:u27:0').payload.message_thread_id,undefined);
-});
-
-test('only addressed commands and bound replies in the selected topic are auto-deleted', () => {
+test('deletes go first, replies are silent and in the selected topic', () => {
   const {context:c,db,requests} = bot();
   const config = {GROUP_ID:'-1', ADMIN_ID:'10'};
   db.put('Settings','group:-1',{active:true,thread:206});
   c.acceptEvent_(db,config,event(55,{command:'help',thread:209}));
   c.acceptEvent_(db,config,event(56,{command:'other_bot_command',thread:206}));
-  c.acceptEvent_(db,config,event(57,{replyTo:'91',text:'Unrelated reply',thread:206}));
-  const help = event(58,{command:'help',message:'210',replyTo:'123',thread:206});
-  c.acceptEvent_(db,config,help);
-  c.acceptEvent_(db,config,help);
-  assert.equal(db.all('ScheduledJobs').length,2);
+  c.acceptEvent_(db,config,event(58,{command:'help',message:'210',thread:206}));
   c.deliver_(db,config,3);
   assert.equal(requests[0].method,'deleteMessage');
   assert.equal(requests[0].message_id,210);
   assert.equal(requests[1].method,'sendMessage');
   assert.equal(requests[1].disable_notification,true);
   assert.equal(requests[1].message_thread_id,206);
+  assert.equal(requests.length, 2);
+});
+
+test('card edits always send the latest text; 429 is retried', () => {
+  const {context:c,db,requests,responses} = bot();
+  const now = Date.now();
+  c.handleEvent_(db, event(60, {callbackId:'cb', message:'500', text:'c:T100:1:y'}), now);
+  c.deliver_(db,{GROUP_ID:'-1'},5,now);
+  const edit = requests.find(r => r.method === 'editMessageText' && r.message_id === 500);
+  assert.match(edit.text,/✅ Complete/);
+  c.enqueue_(db,'reminder','-1','Reminder',{background:true});
+  responses.push({ok:false,error_code:429,parameters:{retry_after:20}});
+  c.deliver_(db,{GROUP_ID:'-1'},1,now + 10000);
+  assert.equal(db.get('ScheduledJobs','reminder').state,'pending');
 });

@@ -1,148 +1,144 @@
 const MEMBER_HELP = [
   '<b>Your tasks</b>',
-  '/join — Register with your Telegram name.',
-  '/mine — Show your open tasks and their IDs.',
-  '/update TASK_ID — Record progress, a blocker, or an estimated finish date.',
-  '/stop — Exit the current task or progress form.',
-  '/help — Show this command list.',
+  '/task what you are doing — Add a task for yourself. It is due on the next check-in day.',
+  '/task what you are doing | 18/12 — Add a task with its own due date.',
+  '/mine — Your open tasks.',
+  '/tasks — Everyone’s open tasks.',
+  '/cancel T3 — Remove one of your tasks.',
+  '/deadlines — Official school deadlines.',
+  '/help — This list.',
 ];
 const ADMIN_HELP = [
   '',
-  '<b>Manage tasks</b>',
-  '/task description — Create a task assigned to you. Example: <code>/task making dashboard</code>.',
-  '/task — Open the guided form. Reply to a group message with /task to turn it into a task.',
-  '/members — List registered members and their Telegram IDs.',
-  '/assign TASK_ID USER_ID — Assign or reassign a task.',
-  '/edit TASK_ID description | category | priority | date — Edit task details. Use YYYY-MM-DD for the date.',
-  '/cancel TASK_ID — Cancel an open task.',
-  '/reopen TASK_ID — Reopen a completed or cancelled task.',
-  '',
-  '<b>Project settings</b>',
-  '/dashboard — Refresh the pinned task summary. Use /dashboard reset to replace a deleted dashboard.',
-  '/schedule — View the briefing, check-in, follow-up, and report times.',
-  '/schedule check fri@18:00 — Set the weekly check-in to Friday at 6:00 PM.',
-  '/quota — View Telegram usage and delivery status.',
-  '/identify — Route scheduled notifications to the current forum topic.',
+  '<b>Admin</b>',
+  '/task @name what they are doing — Add a task for someone else. Or reply to their message with /task.',
+  '/assign T3 @name — Hand a task to someone else.',
+  '/deadline 18/12 Final report — Add an official school deadline.',
+  '/deldeadline D1 — Remove an official deadline.',
+  '/schedule — Show or change check-in times, e.g. <code>/schedule check fri@18:00</code>.',
+  '/board — Refresh the pinned board. <code>/board reset</code> posts and pins a new one.',
+  '/setup — Run in a new group (or topic) to move the bot there and check its permissions.',
+  '/quota — Telegram usage and delivery queue.',
 ];
-const BOT_COMMANDS = new Set(['start','help','join','mine','update','stop','task','members',
-  'assign','edit','cancel','reopen','dashboard','schedule','quota']);
+const BOT_COMMANDS = new Set(['start','help','join','task','mine','tasks','cancel','deadlines',
+  'assign','deadline','deldeadline','schedule','board','dashboard','quota','setup','identify']);
+const ADMIN_COMMANDS = new Set(['assign','deadline','deldeadline','schedule','board','dashboard','quota']);
 
 function handleEvent_(db, event, at) {
-  const {chat, user, id, command, args, name} = event;
+  const {chat, user, command, args} = event;
   const key = chat + ':' + user;
-  const member = db.get('Members', key);
-  const admin = member?.role === 'admin';
-  const say = text => reply_(db, event, text);
-  if (command === 'identify') {
-    if (admin) {
-      const groupKey = 'group:' + chat;
-      db.put('Settings', groupKey, {...db.get('Settings', groupKey), thread:event.thread || null});
-    }
+  const member = registerMember_(db, event);
+  const admin = member.role === 'admin';
+  const say = (text, ttl = SHORT_TTL) => reply_(db, event, text, {ttl});
+  // Errors keep the user's message so they can see what to fix; nothing was recorded.
+  const fail = text => {
+    event.keep = true;
+    say(text);
+  };
+  if (command === 'setup' || command === 'identify') {
+    if (!admin) return;
+    return setupReport_(db, event);
+  }
+  if (event.callbackId) {
+    if (event.text.startsWith('c:')) return taskButton_(db, event, key, at);
+    return 'This button has expired.';
+  }
+  if (!command) {
+    const state = db.get('ConversationStates', key);
+    if (!state || state.expires <= at || !state.prompt || state.prompt !== event.replyTo) return;
+    if (state.type === 'progress') return saveProgress_(db, event, key, state, at, fail);
     return;
   }
   if (command === 'help' || command === 'start') {
-    return reply_(db, event, [...MEMBER_HELP, ...(admin ? ADMIN_HELP : []), '',
-      '<b>Weekly check-in</b>',
-      weeklyCheckTime_(db, chat) + '. Tap Done to complete a task or Not done to leave a progress remark.',
-      'Processed commands and direct replies to bot prompts are cleared from this chat.'
-    ].join('\n'), {params:{parse_mode:'HTML'}});
+    const schedule = schedule_(db, chat);
+    return say([...MEMBER_HELP, ...(admin ? ADMIN_HELP : []), '',
+      '<b>How it works</b>',
+      'Post your tasks at the start of the week. On ' + showTime_(schedule.check) +
+        ' each task card pings its owner: tap ✅ Done or ❌ Not done.',
+      'Commands and replies are removed once recorded. Finished cards clear themselves after a day.',
+    ].join('\n'), LONG_TTL);
   }
   if (command === 'join') {
-    db.put('Members', key, {chat, user, name, role:admin ? 'admin' : 'member'});
-    return say('Registered as ' + name + '.\n' +
-      (admin ? 'Create a task with /task making dashboard.\n' : '') +
-      'Use /mine to see your tasks or /help for the command list.');
-  }
-  if (!member) {
-    if (command || event.callbackId) say('Use /join first.');
-    return;
-  }
-  const state = db.get('ConversationStates', key);
-  if (command === 'stop') {
-    db.put('ConversationStates', key, {expires:0});
-    return say('Conversation closed.');
+    return say('You’re in, ' + escapeHtml_(member.name) + '. Add a task with <code>/task what you are doing</code>.');
   }
   if (command === 'mine') {
-    const tasks = groupTasks_(db, chat).filter(task => task.owner === user && task.status === 'open');
-    return listMessages_(db, 'reply:' + id, chat, ['Your open tasks', ...tasks.map(task =>
-      taskLine_(task, localDate_(at))), ...(tasks.length ? [] : ['None.'])], false, event.thread || null);
+    const tasks = openTasks_(db, chat).filter(task => task.owner === user);
+    return say(['<b>Your open tasks</b>', ...(tasks.length ? tasks.map(task => taskLine_(db, task, at)) :
+      ['None. Add one with <code>/task what you are doing</code>.'])].join('\n'), LONG_TTL);
   }
-  if (command === 'update') {
-    const task = taskById_(db, chat, args);
-    if (!task || task.owner !== user || task.status !== 'open') return say('Choose an open task assigned to you.');
-    return promptProgress_(db, event, key, task, at);
+  if (command === 'tasks') {
+    const tasks = openTasks_(db, chat);
+    return say(['<b>Open tasks</b>', ...(tasks.length ? tasks.map(task =>
+      label_(db, chat, task.owner) + ' — ' + taskLine_(db, task, at)) : ['None.'])].join('\n'), LONG_TTL);
   }
-  if (event.callbackId) {
-    if (event.text.startsWith('c:')) return checkResponse_(db, event, key, at);
-    if (event.text.startsWith('p:') && admin && state?.type === 'create' &&
-        state.step === 'priority' && state.expires > at && state.prompt === event.message) {
-      const priority = event.text.slice(2);
-      if (['low','medium','high'].includes(priority)) {
-        return createPrompt_(db, event, key, {...state, priority, step:'deadline'}, at);
-      }
-    }
-    return 'This button has expired. Start the command again.';
+  if (command === 'deadlines') {
+    const today = localDate_(at);
+    const list = officialDeadlines_(db, chat, today);
+    return say(['🎓 <b>Official deadlines</b>', ...(list.length ? list.map(item =>
+      '<code>' + item.id + '</code> ' + showDate_(item.date) + ' — ' + escapeHtml_(item.title) +
+      ' (' + relativeDays_(deadlineDays_(item.date, today)) + ')') : ['None added yet.'])].join('\n'), LONG_TTL);
   }
-  if (!command) {
-    if (!state || state.expires <= at || !state.prompt || state.prompt !== event.replyTo) return;
-    if (state.type === 'create' && admin) return createStep_(db, event, key, state, at);
-    if (state.type === 'progress') return saveProgress_(db, event, key, state, at);
+  if (command === 'task') return createTask_(db, event, member, at, fail);
+  if (command === 'cancel') {
+    const task = taskById_(db, chat, args.split(/\s+/)[0] || '');
+    if (!task || task.status !== 'open') return fail('No open task with that ID. Use /mine to see yours.');
+    if (task.owner !== user && !admin) return fail('Only the task owner or an admin can cancel it.');
+    audit_(db, event, 'cancel', task.id, at);
+    db.put('Tasks', task.id, {...task, status:'cancelled', closedAt:at, version:task.version + 1,
+      lastEvent:event.id, cardJob:''});
+    removeMessage_(db, chat, task.card);
+    refreshDashboard_(db, chat, at);
     return;
   }
-  if (!['task','members','assign','edit','cancel','reopen','schedule','dashboard','quota'].includes(command)) {
-    return say('Commands are listed in /help.');
-  }
-  if (!admin) return say('Only a project administrator can use this command.');
-  if (command === 'members') {
-    return listMessages_(db, 'reply:' + id, chat, ['Registered members', ...groupMembers(db, chat)
-      .map(person => person.name + ' · ' + person.user + (person.role === 'admin' ? ' · admin' : ''))],
-      false, event.thread || null);
-  }
-  if (command === 'task') {
-    if (args) {
-      if (args.length > 600) return say('Keep the task description to 600 characters or fewer.');
-      return saveNewTask_(db, event, {description:args, owner:user,
-        category:'General', priority:'medium', deadline:''}, at);
-    }
-    const description = event.source.trim().slice(0, 600);
-    return createPrompt_(db, event, key, {type:'create', step:description ? 'owner' : 'description',
-      description}, at);
-  }
-  if (command === 'dashboard') {
-    refreshDashboard_(db, chat, at, args === 'reset' ? id : undefined);
-    return say('Dashboard refresh queued. Use /dashboard reset if the original was deleted.');
-  }
-  if (command === 'schedule') return configureSchedule_(db, event);
-  if (command === 'quota') return say(quotaReport_(db, at));
-  const [taskId, ...parts] = args.split(/\s+/);
-  const task = taskById_(db, chat, taskId);
-  if (!task) return say('Task ID was not found in this group.');
-  if (task.lastEvent === id) return say('Saved ' + task.id + '.');
-  let change;
+  if (!BOT_COMMANDS.has(command)) return fail('Commands are listed in /help.');
+  if (ADMIN_COMMANDS.has(command) && !admin) return fail('Only an admin can use /' + command + '.');
   if (command === 'assign') {
-    const owner = parts[0];
-    if (parts.length !== 1 || !db.get('Members', chat + ':' + owner)) {
-      return say('Use /assign ID USER_ID. Find IDs with /members.');
-    }
-    change = {owner};
+    const [taskId, handle] = args.split(/\s+/);
+    const task = taskById_(db, chat, taskId || '');
+    const owner = findMember_(db, chat, handle || '');
+    if (!task || task.status !== 'open') return fail('No open task with that ID.');
+    if (!owner) return fail('Use /assign T3 @name. That person must have used the bot once (e.g. /join).');
+    audit_(db, event, 'assign', task.id, at);
+    const updated = {...task, owner:owner.user, version:task.version + 1, check:null, lastEvent:event.id};
+    db.put('Tasks', task.id, updated);
+    postCard_(db, updated, at, {ping:true});
+    refreshDashboard_(db, chat, at);
+    return;
   }
-  if (command === 'edit') {
-    const fields = parseTaskFields_(args.slice(taskId.length).trim());
-    if (!fields) return say('Use /edit ID description | category | low/medium/high | YYYY-MM-DD.');
-    change = fields;
+  if (command === 'deadline') return addDeadline_(db, event, at, fail);
+  if (command === 'deldeadline') {
+    const item = db.get('Deadlines', (args.split(/\s+/)[0] || '').toUpperCase());
+    if (!item || item.chat !== chat || item.status !== 'active') return fail('No active deadline with that ID. See /deadlines.');
+    audit_(db, event, 'deldeadline', item.id, at);
+    db.put('Deadlines', item.id, {...item, status:'removed', noteJob:''});
+    removeMessage_(db, chat, item.note);
+    refreshDashboard_(db, chat, at);
+    return;
   }
-  if (command === 'cancel') {
-    if (task.status !== 'open') return say('Only open tasks can be cancelled.');
-    change = {status:'cancelled', closedAt:at};
+  if (command === 'board' || command === 'dashboard') {
+    refreshDashboard_(db, chat, at, args === 'reset' ? event.id : undefined);
+    return;
   }
-  if (command === 'reopen') {
-    if (task.status === 'open') return say('That task is already open.');
-    change = {status:'open', closedAt:null};
-  }
-  audit_(db, event, command, task.id, at);
-  db.put('Tasks', task.id, {...task, ...change,
-    version:task.version + Number(command !== 'edit'), lastEvent:id});
-  say('Saved ' + task.id + '.');
+  if (command === 'schedule') return configureSchedule_(db, event, fail);
+  if (command === 'quota') return say(quotaReport_(db, at), LONG_TTL);
+}
+
+function registerMember_(db, event) {
+  const key = event.chat + ':' + event.user;
+  const existing = db.get('Members', key);
+  const name = event.name || existing?.name || 'Member';
+  const username = event.username || existing?.username || '';
+  if (existing && existing.name === name && (existing.username || '') === username) return existing;
+  const member = {chat:event.chat, user:event.user, role:'member', ...existing, name, username};
+  db.put('Members', key, member);
+  return member;
+}
+
+function findMember_(db, chat, handle) {
+  const value = handle.replace(/^@/, '').toLowerCase();
+  if (!value) return null;
+  return groupMembers_(db, chat).find(member => member.user === value ||
+    (member.username || '').toLowerCase() === value) || null;
 }
 
 function groupMembers_(db, chat) {
@@ -153,159 +149,255 @@ function groupTasks_(db, chat) {
   return db.all('Tasks').map(([, task]) => task).filter(task => task.chat === chat);
 }
 
+function openTasks_(db, chat) {
+  return groupTasks_(db, chat).filter(task => task.status === 'open')
+    .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.createdAt - b.createdAt);
+}
+
+function officialDeadlines_(db, chat, today) {
+  return db.all('Deadlines').map(([, item]) => item)
+    .filter(item => item.chat === chat && item.status === 'active' && item.date >= today)
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
 function taskById_(db, chat, id) {
-  const task = db.get('Tasks', id.toUpperCase());
+  const task = db.get('Tasks', String(id).toUpperCase());
   return task?.chat === chat ? task : null;
+}
+
+function taskLine_(db, task, now) {
+  const late = task.due && task.due < localDate_(now) ? ' ⚠️ overdue' : '';
+  return '<code>' + task.id + '</code> ' + escapeHtml_(shorten_(task.description, 80)) +
+    ' · due ' + showDate_(task.due) + late + (task.check === 'remark' || task.check === 'answered' ? ' · ❌ not done' : '');
 }
 
 function audit_(db, event, action, target, at) {
   db.put('AuditLogs', event.id, {chat:event.chat, actor:event.user, action, target, at});
 }
 
-function saveNewTask_(db, event, fields, at) {
-  let id;
-  do {
-    id = 'T' + Utilities.getUuid().replace(/-/g, '').slice(0, 10).toUpperCase();
-  } while (db.get('Tasks', id));
-  const creatorName = event.name || db.get('Members', event.chat + ':' + event.user)?.name || event.user;
-  const assignee = db.get('Members', event.chat + ':' + fields.owner)?.name || fields.owner;
+function nextId_(db, prefix) {
+  const key = 'sequence:' + prefix;
+  let number = (db.get('Settings', key) || 0) + 1;
+  while (db.get(prefix === 'T' ? 'Tasks' : 'Deadlines', prefix + number)) number++;
+  db.put('Settings', key, number);
+  return prefix + number;
+}
+
+// /task description [| due]  ·  /task @name description [| due]  ·  reply to a message with /task
+function createTask_(db, event, member, at, fail) {
+  const {chat, user} = event;
+  const admin = member.role === 'admin';
+  let text = event.args;
+  let owner = user;
+  const handle = text.match(/^@(\w+)\s*/);
+  if (handle) {
+    const target = findMember_(db, chat, handle[1]);
+    if (!target) return fail('I don’t know @' + escapeHtml_(handle[1]) + ' yet. Ask them to send /join once.');
+    owner = target.user;
+    text = text.slice(handle[0].length);
+  } else if (event.sourceUser && event.sourceUser !== user) {
+    // Replying to a teammate's message assigns the task to them.
+    registerMember_(db, {chat, user:event.sourceUser, name:event.sourceName, username:event.sourceUsername});
+    owner = event.sourceUser;
+  }
+  if (owner !== user && !admin) return fail('Only an admin can add tasks for other people. Use <code>/task what you are doing</code>.');
+  const [description, dueText, ...extra] = (text || event.source || '').split('|').map(part => part.trim());
+  if (!description) {
+    return fail('Tell me what you are working on, e.g. <code>/task making dashboard</code> or ' +
+      '<code>/task making dashboard | 18/12</code>.');
+  }
+  if (description.length > 300 || extra.length) return fail('Keep the task to one line under 300 characters.');
+  const today = localDate_(at);
+  const due = dueText ? parseDate_(dueText, today) : defaultDue_(at, schedule_(db, chat).check);
+  if (!due) return fail('I couldn’t read that date. Use a format like 18/12.');
+  if (due < today) return fail('That due date has already passed.');
+  const id = nextId_(db, 'T');
+  const task = {id, chat, owner, description, due, status:'open', version:1, createdBy:user,
+    creatorName:member.name, createdAt:at, lastEvent:event.id, check:null, carried:0};
   audit_(db, event, 'create', id, at);
-  db.put('Tasks', id, {...fields, id, chat:event.chat, createdBy:event.user, creatorName,
-    version:1, status:'open', createdAt:at, lastEvent:event.id});
-  const detail = [
-    '<b>Task added</b>',
-    escapeHtml_(fields.description),
-    '',
-    '<b>Added by</b> ' + escapeHtml_(creatorName),
-    '<b>Assigned to</b> ' + escapeHtml_(fields.owner === event.user ? creatorName : assignee),
-    '<b>Weekly check-in</b> ' + weeklyCheckTime_(db, event.chat),
-    ...(fields.deadline ? ['<b>Deadline</b> ' + fields.deadline] : []),
-    '<b>Task ID</b> <code>' + id + '</code>',
+  db.put('Tasks', id, task);
+  postCard_(db, task, at, {ping:owner !== user});
+  refreshDashboard_(db, chat, at);
+}
+
+function addDeadline_(db, event, at, fail) {
+  const [dateText, ...words] = event.args.split(/\s+/);
+  const title = words.join(' ').trim();
+  const today = localDate_(at);
+  const date = parseDate_(dateText, today);
+  if (!date || !title) return fail('Use <code>/deadline 18/12 Final report submission</code>.');
+  if (date < today) return fail('That date has already passed.');
+  if (title.length > 200) return fail('Keep the title under 200 characters.');
+  const id = nextId_(db, 'D');
+  const item = {id, chat:event.chat, date, title, status:'active', createdBy:event.user, createdAt:at};
+  audit_(db, event, 'deadline', id, at);
+  db.put('Deadlines', id, item);
+  postDeadlineNote_(db, item, at, 'new');
+  refreshDashboard_(db, event.chat, at);
+}
+
+function deadlineNoteText_(item, today, kind) {
+  const days = deadlineDays_(item.date, today);
+  const heading = kind === 'new' ? '🎓 <b>OFFICIAL DEADLINE ADDED</b>' :
+    days === 0 ? '🚨 <b>OFFICIAL DEADLINE TODAY</b>' : '🎓 <b>OFFICIAL DEADLINE — ' + relativeDays_(days).toUpperCase() + '</b>';
+  return [heading, escapeHtml_(item.title), '<b>Due:</b> ' + showDate_(item.date) + '/' + item.date.slice(0, 4) +
+    ' (' + relativeDays_(days) + ')', '<i>Set by the school · ID ' + item.id + '</i>'].join('\n');
+}
+
+// One live message per official deadline: each reminder replaces the previous one.
+function postDeadlineNote_(db, item, now, kind, background = false) {
+  const key = 'note:' + item.id + ':' + kind;
+  if (db.get('ScheduledJobs', key)) return;
+  removeMessage_(db, item.chat, item.note);
+  db.put('Deadlines', item.id, {...item, noteJob:key, note:''});
+  enqueue_(db, key, item.chat, deadlineNoteText_(item, localDate_(now), kind), {background,
+    effect:{type:'slot', table:'Deadlines', key:item.id, field:'note'}, params:{parse_mode:'HTML'}});
+}
+
+function cardMessage_(db, task, now) {
+  const today = localDate_(now);
+  const open = task.status === 'open';
+  const status = task.status === 'completed' ? '✅ Complete (' + showDate_(localDate_(task.closedAt)) + ')' :
+    task.status === 'cancelled' ? 'Cancelled' :
+    task.check === 'waiting' ? '🔔 Check-in: tap Done or Not done' :
+    task.check === 'remark' ? '❌ Not done — reply to the bot with a quick progress note' :
+    task.check === 'answered' ? '❌ Not done — “' + escapeHtml_(shorten_(task.remark || '', 200)) + '”' :
+    '⏳ In progress';
+  const late = open && task.due < today ? ' ⚠️ overdue' : '';
+  const lines = [
+    (task.check === 'waiting' && open ? '🔔 <b>Weekly check-in</b>\n' : '') + '<b>Task:</b>',
+    escapeHtml_(task.description),
+    '<b>Assigned:</b>',
+    who_(db, task.chat, task.owner),
+    '<b>Due:</b>',
+    showDate_(task.due) + late + (task.carried ? ' (carried over)' : ''),
+    '<b>Status:</b>',
+    status,
   ];
-  reply_(db, event, detail.join('\n'), {params:{parse_mode:'HTML'}});
-}
-
-function parseTaskFields_(text) {
-  const [description, category, priority, deadline, ...extra] = text.split('|').map(value => value.trim());
-  if (!description || description.length > 600 || !category || category.length > 60 || extra.length ||
-      !['low','medium','high'].includes(priority) || !validDate_(deadline)) return null;
-  return {description, category, priority, deadline};
-}
-
-function prompt_(db, event, key, state, text, at, markup = {force_reply:true}) {
-  const promptKey = 'reply:' + event.id;
-  db.put('ConversationStates', key, {...state, event:event.id, promptKey, prompt:'',
-    expires:at + DAY});
-  reply_(db, event, text, {effect:{type:'prompt', key}, params:{reply_markup:markup,
-    reply_parameters:{message_id:event.message, allow_sending_without_reply:true}}});
-}
-
-function createPrompt_(db, event, key, state, at, error = '') {
-  const prompts = {
-    description:'Reply with a task description (up to 600 characters).',
-    owner:'Reply with the member’s numeric ID. Use /members to find it.',
-    category:'Reply with a category (up to 60 characters).',
-    priority:'Choose the priority.',
-    deadline:'Reply with the deadline in YYYY-MM-DD format.'
-  };
-  const markup = state.step === 'priority' ?
-    buttons_([[['Low','p:low'],['Medium','p:medium'],['High','p:high']]]) : undefined;
-  prompt_(db, event, key, state, error + prompts[state.step], at, markup);
-}
-
-function createStep_(db, event, key, state, at) {
-  const value = event.text.trim();
-  const next = {...state};
-  switch (state.step) {
-    case 'description':
-      if (!value || value.length > 600) break;
-      Object.assign(next, {description:value, step:'owner'});
-      return createPrompt_(db, event, key, next, at);
-    case 'owner':
-      if (!db.get('Members', event.chat + ':' + value)) break;
-      Object.assign(next, {owner:value, step:'category'});
-      return createPrompt_(db, event, key, next, at);
-    case 'category':
-      if (!value || value.length > 60) break;
-      Object.assign(next, {category:value, step:'priority'});
-      return createPrompt_(db, event, key, next, at);
-    case 'deadline': {
-      if (!validDate_(value)) break;
-      saveNewTask_(db, event, {description:state.description, owner:state.owner,
-        category:state.category, priority:state.priority, deadline:value}, at);
-      return db.put('ConversationStates', key, {expires:0});
-    }
-    default:
-      return;
+  if (task.status === 'completed') {
+    const remaining = openTasks_(db, task.chat).filter(other => other.owner === task.owner && other.id !== task.id);
+    lines.push('', '<i>' + label_(db, task.chat, task.owner) + ': ' + (remaining.length ?
+      remaining.length + ' task' + (remaining.length === 1 ? '' : 's') + ' left · next: ' +
+      escapeHtml_(shorten_(remaining[0].description, 60)) + ' (' + showDate_(remaining[0].due) + ')' :
+      'all tasks done 🎉') + '</i>');
   }
-  createPrompt_(db, event, key, state, at, 'That value is invalid. ');
+  lines.push('<code>' + task.id + '</code>');
+  const callback = 'c:' + task.id + ':' + task.version + ':';
+  return {text:lines.join('\n'), markup:buttons_(open ?
+    [[['✅ Done', callback + 'y'], ['❌ Not done', callback + 'n']]] : [])};
 }
 
-function promptProgress_(db, event, key, task, at, check = '', error = '') {
-  prompt_(db, event, key, {type:'progress', task:task.id, version:task.version, check},
-    error + 'Reply with a progress remark for ' + task.id +
-    '. Optional format: remark | blocker | YYYY-MM-DD. Leave unused fields blank.', at);
+// Keeps exactly one card per task: the previous card is removed when a fresh one is posted.
+function postCard_(db, task, now, {ping = false, background = false} = {}) {
+  const revision = (task.cardRevision || 0) + 1;
+  const key = 'card:' + task.id + ':' + revision;
+  removeMessage_(db, task.chat, task.card);
+  const updated = {...task, cardRevision:revision, cardJob:key, card:''};
+  db.put('Tasks', task.id, updated);
+  const {text, markup} = cardMessage_(db, updated, now);
+  enqueue_(db, key, task.chat, text, {background,
+    effect:{type:'slot', table:'Tasks', key:task.id, field:'card'},
+    params:{parse_mode:'HTML', reply_markup:markup, disable_notification:!ping}});
 }
 
-function saveProgress_(db, event, key, state, at) {
-  const task = taskById_(db, event.chat, state.task);
-  if (!task || task.owner !== event.user || task.status !== 'open' || task.version !== state.version) {
-    return reply_(db, event, 'This task has changed. Use /mine to find your current tasks.');
+function editCard_(db, task, event) {
+  if (!task.card) return;
+  enqueue_(db, 'edit:' + task.id + ':' + task.card + ':' + event.id, task.chat, ' ', {
+    method:'editMessageText', effect:{type:'cardEdit', task:task.id},
+    params:{message_id:Number(task.card), parse_mode:'HTML'}});
+}
+
+function taskButton_(db, event, key, at) {
+  const [, taskId, version, choice] = event.text.split(':');
+  const task = taskById_(db, event.chat, taskId || '');
+  if (!task || String(task.version) !== version || task.card !== event.message) {
+    return 'This card is out of date. Use /mine to see your tasks.';
   }
-  const progress = progressInput_(event.text);
-  if (!progress) return promptProgress_(db, event, key, task, at, state.check, 'Invalid progress entry. ');
+  if (task.status !== 'open') return 'This task is already closed.';
+  if (task.owner !== event.user) {
+    return 'Only ' + (db.get('Members', event.chat + ':' + task.owner)?.name || 'the assignee') + ' can update this task.';
+  }
   const week = weekOf_(localDate_(at));
-  const active = db.get('Checkins', checkKey_(task, week));
-  if (state.check && (state.check !== checkKey_(task, week) || !active ||
-      !['remark','answered'].includes(active.status))) {
-    return reply_(db, event, 'That check-in expired. Use /update ' + task.id + '.');
+  if (choice === 'y') {
+    db.put('ProgressHistory', event.id, {chat:event.chat, task:task.id, user:event.user, at,
+      remark:'Task completed.'});
+    audit_(db, event, 'complete', task.id, at);
+    const done = {...task, status:'completed', closedAt:at, check:'completed', lastEvent:event.id};
+    db.put('Tasks', task.id, done);
+    recordCheckin_(db, done, week, 'completed', event.id);
+    closePrompt_(db, event.chat, key, task.id);
+    editCard_(db, done, event);
+    removeMessage_(db, event.chat, task.card, CLEANUP_AFTER);
+    refreshDashboard_(db, event.chat, at);
+    return 'Marked complete ✅';
   }
-  db.put('ProgressHistory', event.id, {chat:event.chat, task:task.id, user:event.user, at, ...progress});
-  if (active && ['waiting','remark'].includes(active.status)) {
-    const answered = {...active, status:'answered', response:event.id};
-    db.put('Checkins', checkKey_(task, week), answered);
-    editCheckinCards_(db, event, task, answered, at);
+  if (choice === 'n') {
+    const waiting = {...task, check:'remark', lastEvent:event.id};
+    db.put('Tasks', task.id, waiting);
+    recordCheckin_(db, waiting, week, 'remark', event.id);
+    editCard_(db, waiting, event);
+    closePrompt_(db, event.chat, key, '');
+    db.put('ConversationStates', key, {type:'progress', task:task.id, version:task.version,
+      promptKey:'reply:' + event.id, prompt:'', expires:at + 3 * DAY});
+    reply_(db, event, who_(db, event.chat, event.user) + ', what’s the progress on “' +
+      escapeHtml_(shorten_(task.description, 80)) + '”? <b>Reply to this message</b> with a short note.',
+      {ttl:0, effect:{type:'prompt', key}, params:{disable_notification:false,
+        reply_markup:{force_reply:true, selective:true}}});
+    return 'Reply to the bot’s message with a short progress note.';
   }
-  reply_(db, event, 'Progress saved for ' + task.id + '.');
+}
+
+function recordCheckin_(db, task, week, status, response) {
+  const id = task.id + ':' + task.version + ':' + week;
+  db.put('Checkins', id, {...db.get('Checkins', id), task:task.id, version:task.version,
+    owner:task.owner, chat:task.chat, week, status, response, at:Date.now()});
+}
+
+// Removes the bot's progress prompt once it is answered or no longer needed.
+function closePrompt_(db, chat, key, taskId) {
+  const state = db.get('ConversationStates', key);
+  if (!state || state.expires === 0 || (taskId && state.task !== taskId)) return;
+  removeMessage_(db, chat, state.prompt);
   db.put('ConversationStates', key, {expires:0});
 }
 
-function checkKey_(task, week) {
-  return task.id + ':' + task.version + ':' + week;
+function saveProgress_(db, event, key, state, at, fail) {
+  const task = taskById_(db, event.chat, state.task);
+  if (!task || task.owner !== event.user || task.status !== 'open' || task.version !== state.version) {
+    closePrompt_(db, event.chat, key, '');
+    return fail('That task has changed. Use /mine to see your current tasks.');
+  }
+  const remark = event.text.trim();
+  if (!remark || remark.length > 500) return fail('Please keep the progress note under 500 characters and reply to the bot’s message again.');
+  db.put('ProgressHistory', event.id, {chat:event.chat, task:task.id, user:event.user, at, remark});
+  const nextDue = defaultDue_(at, schedule_(db, event.chat).check);
+  const carry = task.due < nextDue && task.due <= localDate_(at + 2 * DAY);
+  const answered = {...task, check:'answered', remark, lastEvent:event.id,
+    ...(carry ? {due:nextDue, carried:(task.carried || 0) + 1} : {})};
+  db.put('Tasks', task.id, answered);
+  recordCheckin_(db, answered, weekOf_(localDate_(at)), 'answered', event.id);
+  closePrompt_(db, event.chat, key, '');
+  editCard_(db, answered, event);
+  refreshDashboard_(db, event.chat, at);
 }
 
-function checkResponse_(db, event, key, at) {
-  const [, taskId, version, choice] = event.text.split(':');
-  const task = taskById_(db, event.chat, taskId || '');
-  const week = weekOf_(localDate_(at));
-  const id = task && checkKey_(task, week);
-  const check = id && db.get('Checkins', id);
-  if (!check || task.owner !== event.user || check.owner !== event.user ||
-      String(task.version) !== version || ![check.prompt, check.followPrompt].includes(event.message)) {
-    return 'This check-in belongs to another member or has expired.';
+function setupReport_(db, event) {
+  const rights = event.rights;
+  const groupKey = 'group:' + event.chat;
+  db.put('Settings', groupKey, {...db.get('Settings', groupKey), active:true, thread:event.thread || null});
+  if (event.command === 'identify') return;
+  const tick = ok => ok ? '✅' : '❌';
+  const lines = ['⚙️ <b>Setup</b>',
+    tick(true) + ' This ' + (event.thread ? 'topic' : 'group') + ' is now the bot’s home. Group ID <code>' + event.chat + '</code>'];
+  if (rights) {
+    lines.push(tick(rights.admin) + ' Bot is an admin',
+      tick(rights.delete) + ' Delete Messages permission' + (rights.delete ? '' : ' — needed to keep the chat clean'),
+      tick(rights.pin) + ' Pin Messages permission' + (rights.pin ? '' : ' — needed for the board'));
+    if (!rights.admin || !rights.delete || !rights.pin) {
+      lines.push('', 'Open group settings → Administrators → add the bot with Delete Messages and Pin Messages, then send /setup again.');
+    }
   }
-  if (task.lastEvent === event.id && choice === 'y') {
-    db.put('Checkins', id, {...check, status:'completed', response:event.id});
-    return 'Task marked done.';
-  }
-  if (task.status !== 'open' || !['waiting','remark','answered'].includes(check.status)) {
-    return 'This check-in is closed.';
-  }
-  if (choice === 'n') {
-    if (check.status === 'answered') return 'Your progress is already recorded.';
-    const waiting = {...check, status:'remark'};
-    db.put('Checkins', id, waiting);
-    promptProgress_(db, event, key, task, at, id);
-    editCheckinCards_(db, event, task, waiting, at);
-    return 'Reply to the bot’s progress prompt.';
-  }
-  if (choice !== 'y') return;
-  db.put('ProgressHistory', event.id, {chat:event.chat, task:task.id,
-    user:event.user, at, remark:'Task completed.', blocker:'', eta:''});
-  audit_(db, event, 'complete', task.id, at);
-  db.put('Tasks', task.id, {...task, status:'completed', closedAt:at, lastEvent:event.id});
-  const completed = {...check, status:'completed', response:event.id};
-  db.put('Checkins', id, completed);
-  editCheckinCards_(db, event, task, completed, at);
-  return 'Task marked done.';
+  lines.push('', 'Next: everyone sends <code>/task what you are doing</code>. Admins add school dates with <code>/deadline 18/12 Final report</code>.');
+  reply_(db, event, lines.join('\n'), {ttl:LONG_TTL});
+  refreshDashboard_(db, event.chat, Date.now(), event.id);
 }

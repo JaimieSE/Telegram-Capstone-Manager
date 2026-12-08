@@ -28,7 +28,13 @@ Manage a capstone team from its existing Telegram group. Create and assign tasks
 
 Set the final group type before deployment. If Telegram migrates a group to a supergroup, its ID changes. Back up the Sheet and plan a data migration with the owner before changing the configured group ID on an existing installation.
 
-To move the bot to a different group, run `beginGroupSwitch` in the editor, add the bot to the new group, and send a fresh `/identify@YourBotUsername` there. Run `inspectGroupSetup`, verify the new IDs, then update `GROUP_ID` and `ADMIN_ID`. Run `initialize` and `registerWebhook` to resume delivery. The bot retains the old group's records under its old group ID.
+### Moving to another group (about one minute)
+
+1. Add @YourBot to the new group and promote it to admin with **Delete Messages** and **Pin Messages** only.
+2. As the configured admin (`ADMIN_ID`), send `/setup@YourBotUsername` in the new group. In a forum, send it in the topic you want the bot to use.
+3. The bot updates `GROUP_ID` itself, replies with a ✅/❌ checklist of its permissions, and pins a new board. If anything shows ❌, fix it and send `/setup` again.
+
+No editor steps, no `beginGroupSwitch`, and no webhook changes are needed: the webhook is not tied to a group. Only the `ADMIN_ID` user can do this. If Telegram upgrades a basic group to a supergroup (which changes its ID), the bot follows the new ID and moves its records automatically. In the Apps Script editor, `setupStatus` logs the group, the bot's permissions, the webhook queue and triggers in one line. Records from the old group stay in the Sheet under the old group ID.
 
 ### Local development and clasp
 
@@ -44,35 +50,60 @@ Deploy through the editor as described above, or add `"webapp": {"executeAs":"US
 
 ## Use it in Telegram
 
-Members and admins use the same group. Use the bot's username suffix, such as `/task@YourBotUsername`, if several bots share the group.
+The bot keeps the chat clean: your command or reply is removed once it has been recorded in the Sheet. If something is wrong (a bad date, an unknown @name), your message stays and a short note explains why; the note removes itself after two minutes. Help and lists remove themselves after ten minutes.
 
-| Who | Action | How |
+### The weekly rhythm (Asia/Singapore)
+
+| When | What happens |
+| --- | --- |
+| Monday 9 AM | One "New week" message: last week's tally, the next school deadline, and a ping for anyone without a task. Last week's message is removed. |
+| Any time | Everyone posts what they're doing: `/task making dashboard`. A task card appears. The due date is that week's Friday unless you add one: `/task making dashboard \| 18/12`. |
+| Friday 6 PM | Each open task's card is re-posted with a ping to its owner (the old card is removed, so there is only ever one card per task). |
+| Saturday 6 PM | Cards nobody answered are re-posted once more. |
+| 9 AM, 7/3/1/0 days before | 🎓 Official school deadline reminder. Each reminder replaces the previous one for that deadline. |
+
+### Task cards
+
+```
+Task:
+Creating a dashboard
+Assigned:
+@john
+Due:
+Fri 11/12
+Status:
+⏳ In progress
+[✅ Done] [❌ Not done]
+```
+
+- Only the assignee's taps count. Anyone else gets a private pop-up.
+- **Done** edits the same card to `✅ Complete` and adds a line such as `John: 2 tasks left · next: Slides (Fri 18/12)` or `all tasks done 🎉`. The finished card removes itself after 24 hours. The Sheet and the pinned board keep the record.
+- **Not done** posts a short prompt. Reply to it with a progress note. The note goes on the card (`❌ Not done — "waiting on data"`), and the due date carries over to next Friday. Your reply and the prompt are then removed.
+
+### The pinned board
+
+A single pinned message, edited in place, shows **🎓 School deadlines** separately from **👥 Team tasks**, plus how many tasks were done this week. `/board reset` posts and pins a fresh one if it was deleted.
+
+### Commands
+
+| Who | Command | What it does |
 | --- | --- | --- |
-| Anyone in the group | Register | `/join` |
-| Member | List assigned open tasks | `/mine` |
-| Member | Submit progress early | `/update T123`, then reply directly to the bot prompt |
-| Assignee | Answer weekly check-in | **Done** completes the task. **Not done** opens a required progress reply |
-| Member | Include a blocker or estimate | Use pipe separators, as in `Prototype printed \| Awaiting bolts \| 2026-12-16`. For an ETA without a blocker, leave the middle field empty. A remark by itself also works. |
-| Admin | Create a task in one message | `/task making dashboard` saves the description, records who added it, and assigns it to you. The weekly check-in applies automatically. Add a deadline later with `/edit` if needed |
-| Admin | Create a task using the form | `/task`, then follow prompts. Reply to an existing text or caption with `/task@YourBotUsername` to prefill the description |
-| Admin | Find Telegram IDs | `/members` |
-| Admin | Assign or reassign | `/assign T123 USER_ID` |
-| Admin | Edit task details | `/edit T123 Build CAD model \| Mechanical \| high \| 2026-12-16` |
-| Admin | Cancel or reopen | `/cancel T123` or `/reopen T123` |
-| Admin | View or change schedule | `/schedule`, `/schedule check fri@18:00`, `/schedule deadlines 3,1` |
-| Admin | Refresh dashboard | `/dashboard`. If the message was deleted, use `/dashboard reset` |
-| Admin | Check estimated quotas and queue | `/quota` |
-| Anyone | Get help or exit a conversation | `/help` (or `/start`) explains each available command. `/stop` exits the current conversation |
+| Everyone | `/task what you are doing` | Add a task for yourself, due on the next check-in day |
+| Everyone | `/task what you are doing \| 18/12` | Same, with your own due date (`18/12`, `18/12/2026` or `2026-12-18`) |
+| Everyone | `/mine`, `/tasks` | Your open tasks, or everyone's |
+| Everyone | `/cancel T3` | Remove one of your own tasks |
+| Everyone | `/deadlines` | List official school deadlines |
+| Everyone | `/help` | Commands for your role |
+| Admin | `/task @john write report` | Add a task for someone. Or reply to their message with `/task` to turn it into their task |
+| Admin | `/assign T3 @mary` | Hand a task to someone else (their card is re-posted with a ping) |
+| Admin | `/deadline 18/12 Final report submission` | Add an official school deadline |
+| Admin | `/deldeadline D1` | Remove an official deadline |
+| Admin | `/schedule`, `/schedule check fri@18:00`, `/schedule deadlines 7,3,1,0` | View or change times |
+| Admin | `/board`, `/board reset` | Refresh or re-create the pinned board |
+| Admin | `/setup` | Make this group (or forum topic) the bot's home and check its permissions |
+| Admin | `/quota` | Telegram usage and queue |
 
-Directly reply to the specific bot prompt so it can bind the response to your conversation. Register each assignee with `/join` before assigning tasks. Telegram may queue replies behind the group rate limit. Allow up to one scheduler interval under light load.
-
-Default times are Monday 09:00 briefing, Friday 18:00 check-in, Saturday 18:00 follow-up, and Sunday 20:00 report, all Asia/Singapore. Deadline reminders use calendar days, three days and one day ahead by default. The scheduler runs approximately every five minutes. A missed weekly slot can catch up later on the same day. The follow-up must be later in the same Monday–Sunday week than the check-in.
-
-In forum groups, an administrator can send `/identify@YourBotUsername` in a topic to make it the command and reminder topic. Commands and prompt replies elsewhere are ignored. Use `/dashboard reset` to create a dashboard in the new topic, and unpin the old dashboard if needed.
-
-The bot removes recognized commands and direct replies to your active bot prompt after processing them, using its Delete Messages permission. It leaves ordinary conversation and any original message you replied to in place. Its confirmations use Telegram's silent delivery. Telegram may still deliver a notification for a user's message before it can be removed. Inline check-in buttons create no user chat message.
-
-Check-in cards show **Done** and **Not done**. Done completes the task and updates the card. Not done opens a progress prompt. The bot records the reply in the restricted Sheet and removes the original input message. Weekly reports show progress status and whether a blocker was reported.
+People are registered automatically the first time they use the bot. Someone needs to have used it once (for example with `/join`) before an admin can assign them by `@username`.
 
 ## Costs and service limits
 
@@ -95,3 +126,10 @@ If Telegram repeatedly reports a non-2xx webhook response even though the bot ac
 - `src/` contains the Apps Script manifest and runtime modules.
 - `test/` contains local tests with mocked Google and Telegram services.
 - `docs/` explains [architecture](docs/ARCHITECTURE.md) and [testing](docs/TESTING.md).
+- `dist/Code.gs` is all modules in one file for the Apps Script editor. Rebuild it with `npm run build` after changing `src/`.
+
+## Publishing an update
+
+1. Open the Apps Script project, select all of `Code.gs`, and paste in the contents of `dist/Code.gs`. Save.
+2. **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy.** Keep the existing deployment so the webhook URL stays the same.
+3. Run `setupStatus` once in the editor to confirm the webhook and permissions. A new `Deadlines` tab is created automatically on first use.

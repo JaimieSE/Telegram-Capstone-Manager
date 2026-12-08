@@ -1,21 +1,21 @@
 # Testing
 
-Run `npm test` in the repository root. The suite runs with Node's built-in test runner and mocked Google and Telegram services. Use a spare bot, private Telegram group, private Sheet and consumer Gmail account for the live checks.
+Run `npm test` in the repository root. The suite uses Node's built-in test runner with mocked Google and Telegram services.
+
+## Live checks in the Bot testing group
 
 | Check | Expected result |
 | --- | --- |
-| Google setup with default Cloud project and no billing account | `initialize` creates all nine tabs and a single time trigger. A second run preserves data and replaces that trigger. |
-| Webhook registration and health | Telegram records the endpoint. `/join` returns success and pending updates drain. Ordinary chatter and commands from a different group add no event records. A request with an incorrect secret changes no rows. |
-| Bootstrap security | Only the configured Telegram ID can administer the project. A different group administrator using `/task` receives a permissions response. |
-| Create and convert | Complete the guided flow once from scratch and once by replying to an existing group message. Verify both records, then edit, reassign, cancel and reopen one. |
-| Check-in schedule | Move `check` and `follow` to upcoming times in the same Singapore week. Open tasks each get one tagged prompt. Another member cannot answer. The original assignee cannot answer a stale prompt after reassignment. |
-| Check-in answers | **Done** completes a task, edits the card and stops its reminders. **Not done** requires a direct reply with a valid remark. A reply to a different prompt does not count. Enter an optional blocker and ETA, and verify history. |
-| Group history and topic scope | With Delete Messages enabled, send a known command and reply to its matching bot prompt. Verify that both inputs disappear and bot messages remain. Verify that ordinary chat, commands in other topics, and source messages used to create tasks remain. |
-| Follow-up and weekly carryover | Leave one task unanswered and select **Not done** on another without providing a remark. Verify both are followed up once. An incomplete task remains open for the next week's check-in. |
-| Deadline and report | Set deadlines 3 and 1 days away, plus a past deadline. Confirm reminder messages and overdue marking. Schedule the report, confirm status and remarks, and verify that repeated ticks produce no duplicate report. |
-| Dashboard | Verify that the message is pinned. Change a task and confirm that the same message ID is edited after the next scheduler tick. Delete it and verify `/dashboard reset` can recover it. |
-| Duplicate update | Capture a synthetic test update for the test group, submit it twice to the test webhook with the proper secret, and confirm one set of writes and one response. Keep the secret out of shared logs. |
-| Polling fallback | Run `usePolling`. Confirm that a command is handled by the trigger within a few minutes. Run `registerWebhook` and confirm delivery returns to webhook mode. |
-| No billing | Complete the preceding checks with the consumer account and its default Apps Script Cloud project, without a payment profile or billing link. |
+| Publish | After pasting `dist/Code.gs` and deploying a new version, `setupStatus` shows `webhook:true`, `pending:0`, the group ID, and `rights` with `delete` and `pin` true. |
+| `/setup@CapstonedBot` | The command disappears. A checklist reply appears and then removes itself after about 10 minutes. A board is posted and pinned. |
+| `/task@CapstonedBot making dashboard` | The command disappears. A card appears with Task, Assigned (@you), Due (this Friday) and Status ⏳ In progress, with Done and Not done buttons. No separate confirmation message. |
+| Bad input | `/task x \| 99/99` stays in the chat with a short explanation. The explanation removes itself. |
+| Someone else taps Done | A pop-up says only the assignee can update it. Nothing changes. |
+| Not done | A prompt asks for a note. Reply to it. The card shows `❌ Not done — "…"` and next Friday as the due date. Your reply and the prompt disappear. |
+| Done | The same card changes to ✅ Complete with "N tasks left · next: …". It disappears about 24 hours later. The board updates within a few minutes. |
+| Friday check-in | Temporarily run `/schedule check DAY@HH:MM` a few minutes ahead (and `follow` later the same week). Each open task's card is re-posted with a ping and the old one is removed. Restore with `/schedule check fri@18:00` and `/schedule follow sat@18:00`. |
+| Official deadline | `/deadline DD/MM Test deadline` for a date 7 days away posts a 🎓 card. The board shows it under School deadlines. The next 9 AM tick replaces it with "IN 7 DAYS". `/deldeadline D1` removes it. |
+| Monday prompt | Set `/schedule plan DAY@HH:MM` just ahead. One "New week" message appears. It pings members with no open task. |
+| Supergroup upgrade | If the test group is upgraded to a supergroup, the bot keeps working without changes. `setupStatus` shows the new negative ID. |
 
-Restore the default schedules in the test group after schedule checks if the deployment will be reused. Never share the webhook registration URL with the secret attached.
+Never share the webhook URL that contains the secret.

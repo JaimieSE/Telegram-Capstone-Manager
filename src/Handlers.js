@@ -237,11 +237,13 @@ function createTask_(db, event, member, at, fail) {
 }
 
 function addDeadline_(db, event, at, fail) {
-  const [dateText, ...words] = event.args.split(/\s+/);
-  const title = words.join(' ').trim();
   const today = localDate_(at);
-  const date = parseDate_(dateText, today);
-  if (!date || !title) return fail('Use <code>/deadline 18/12 Final report submission</code>.');
+  const {date, rest:title, found} = extractDate_(event.args, today);
+  if (!found || !title) {
+    return fail('Include a date and a title, e.g. <code>/deadline 18/12 Final report</code> ' +
+      '(<code>18 Dec</code>, <code>Dec 18</code> and <code>18/12/2026</code> also work).');
+  }
+  if (!date) return fail('That date doesn’t exist. Check the day and month (day first, e.g. 18/12).');
   if (date < today) return fail('That date has already passed.');
   if (title.length > 200) return fail('Keep the title under 200 characters.');
   const id = nextId_(db, 'D');

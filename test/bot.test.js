@@ -438,3 +438,19 @@ test('tasks with their own due date ping the owner at 9 AM that day, once', () =
   c2.tickGroup_(db2,'-1',Date.parse('2026-12-11T01:05:00Z'));
   assert.equal(jobs(db2,'card:').length, 0);
 });
+
+test('deadline dates are found anywhere, with month names', () => {
+  const {context:c, db} = bot();
+  const today = '2026-12-09';
+  for (const text of ['Final report 18/12','18 Dec Final report','Dec 18th: Final report',
+    '18/12: Final report','Final report - 18 December 2026','2026-12-18 Final report']) {
+    const {date, rest} = c.extractDate_(text, today);
+    assert.equal(date, '2026-12-18', text);
+    assert.equal(rest, 'Final report', text);
+  }
+  assert.equal(c.extractDate_('31/02 Bad', today).date, null);
+  assert.equal(c.extractDate_('Final report', today).found, false);
+  assert.equal(c.parseDate_('18 Dec', today), '2026-12-18');
+  c.acceptEvent_(db, {}, event(110, {user:'10', name:'Owner', username:'owner', command:'deadline', args:'Final report 18 Dec'}));
+  assert.equal(db.get('Deadlines','D1').title, 'Final report');
+});

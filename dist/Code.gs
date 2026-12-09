@@ -162,19 +162,47 @@ function defaultDue_(now, checkSlot) {
   return offset === 0 && Utilities.formatDate(new Date(now), ZONE, 'HH:mm') >= time ? addDays_(due, 7) : due;
 }
 
-// Accepts 18/12, 18/12/2026, 18-12-26 and 2026-12-18. Day/month order follows Singapore usage.
-function parseDate_(text, today) {
-  const value = String(text || '').trim();
-  if (validDate_(value)) return value;
-  const match = value.match(/^(\d{1,2})[\/.-](\d{1,2})(?:[\/.-](\d{2}|\d{4}))?$/);
-  if (!match) return null;
+const MONTHS = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+const MONTH_WORD = '(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const DATE_PATTERNS = [
+  [new RegExp('(?:^|\\s)(\\d{4})-(\\d{1,2})-(\\d{1,2})(?=$|[\\s,:;.|)-])', 'i'), m => [m[3], m[2], m[1]]],
+  [new RegExp('(?:^|\\s)(\\d{1,2})[/.-](\\d{1,2})(?:[/.-](\\d{4}|\\d{2}))?(?=$|[\\s,:;.|)-])', 'i'), m => [m[1], m[2], m[3]]],
+  [new RegExp('(?:^|\\s)(\\d{1,2})(?:st|nd|rd|th)?\\s+' + MONTH_WORD + '\\.?(?:,?\\s+(\\d{4}))?(?=$|[\\s,:;.|)-])', 'i'),
+    m => [m[1], MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) + 1, m[3]]],
+  [new RegExp('(?:^|\\s)' + MONTH_WORD + '\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?(?=$|[\\s,:;.|)-])', 'i'),
+    m => [m[2], MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1, m[3]]],
+];
+
+function buildDate_(day, month, year, today) {
   const pad = number => String(number).padStart(2, '0');
-  const year = match[3] ? (match[3].length === 2 ? '20' + match[3] : match[3]) : today.slice(0, 4);
-  let date = year + '-' + pad(match[2]) + '-' + pad(match[1]);
+  const full = year ? (String(year).length === 2 ? '20' + year : String(year)) : today.slice(0, 4);
+  let date = full + '-' + pad(month) + '-' + pad(day);
   if (!validDate_(date)) return null;
   // Without a year, a date more than 60 days in the past means next year.
-  if (!match[3] && deadlineDays_(date, today) < -60) date = (Number(year) + 1) + date.slice(4);
+  if (!year && deadlineDays_(date, today) < -60) date = (Number(full) + 1) + date.slice(4);
   return validDate_(date) ? date : null;
+}
+
+// Finds a date anywhere in the text: 18/12, 18/12/2026, 18.12, 2026-12-18, 18 Dec, Dec 18th, 18 December 2026.
+// Day/month order follows Singapore usage. Returns the date and the text with the date removed.
+function extractDate_(text, today) {
+  const value = String(text || '');
+  for (const [pattern, parts] of DATE_PATTERNS) {
+    const match = value.match(pattern);
+    if (!match) continue;
+    const [day, month, year] = parts(match);
+    const date = buildDate_(day, month, year, today);
+    if (!date) return {date:null, rest:value, found:true};
+    const rest = (value.slice(0, match.index) + ' ' + value.slice(match.index + match[0].length))
+      .replace(/\s+/g, ' ').trim().replace(/^[\s\-–—:;,|]+|[\s\-–—:;,|]+$/g, '').trim();
+    return {date, rest, found:true};
+  }
+  return {date:null, rest:value.trim(), found:false};
+}
+
+function parseDate_(text, today) {
+  const {date, rest} = extractDate_(text, today);
+  return date && !rest ? date : null;
 }
 
 function showDate_(date) {
@@ -666,11 +694,13 @@ function createTask_(db, event, member, at, fail) {
 }
 
 function addDeadline_(db, event, at, fail) {
-  const [dateText, ...words] = event.args.split(/\s+/);
-  const title = words.join(' ').trim();
   const today = localDate_(at);
-  const date = parseDate_(dateText, today);
-  if (!date || !title) return fail('Use <code>/deadline 18/12 Final report submission</code>.');
+  const {date, rest:title, found} = extractDate_(event.args, today);
+  if (!found || !title) {
+    return fail('Include a date and a title, e.g. <code>/deadline 18/12 Final report</code> ' +
+      '(<code>18 Dec</code>, <code>Dec 18</code> and <code>18/12/2026</code> also work).');
+  }
+  if (!date) return fail('That date doesn’t exist. Check the day and month (day first, e.g. 18/12).');
   if (date < today) return fail('That date has already passed.');
   if (title.length > 200) return fail('Keep the title under 200 characters.');
   const id = nextId_(db, 'D');

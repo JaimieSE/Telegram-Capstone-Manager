@@ -393,3 +393,25 @@ test('in a forum topic a member’s /task is theirs, not the topic creator’s',
   c.handleEvent_(db, event(96, {command:'task', args:'review slides', sourceUser:'10', sourceName:'Owner'}), monday);
   assert.equal(db.get('Tasks','T2').owner, '20');
 });
+
+test('/edit changes wording and/or due date in place; owner or admin only', () => {
+  const {context:c, db} = bot();
+  c.acceptEvent_(db, {}, event(100, {command:'edit', args:'T100 Model the full chassis | 18/12'}));
+  let task = db.get('Tasks','T100');
+  assert.equal(task.description, 'Model the full chassis');
+  assert.equal(task.due, '2026-12-18');
+  assert.ok(jobs(db,'edit:T100:500').length, 'same card edited');
+  assert.ok(db.get('ScheduledJobs','delete:u100'));
+  c.acceptEvent_(db, {}, event(101, {command:'edit', args:'T100 | 20/12'}));
+  task = db.get('Tasks','T100');
+  assert.equal(task.description, 'Model the full chassis');
+  assert.equal(task.due, '2026-12-20');
+  c.acceptEvent_(db, {}, event(102, {command:'edit', args:'T100 just words'}));
+  assert.equal(db.get('Tasks','T100').due, '2026-12-20');
+  db.put('Members','-1:30',{chat:'-1', user:'30', name:'Mary', role:'member'});
+  c.acceptEvent_(db, {}, event(103, {user:'30', name:'Mary', username:'', command:'edit', args:'T100 hijack'}));
+  assert.equal(db.get('Tasks','T100').description, 'just words');
+  assert.equal(db.get('ScheduledJobs','delete:u103'), undefined);
+  c.acceptEvent_(db, {}, event(104, {user:'10', name:'Owner', username:'owner', command:'edit', args:'T100 admin fix'}));
+  assert.equal(db.get('Tasks','T100').description, 'admin fix');
+});

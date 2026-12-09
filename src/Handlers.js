@@ -5,6 +5,7 @@ const MEMBER_HELP = [
   '/mine — Your open tasks and their IDs.',
   '/done T2 — Mark a task done (any order; /done T2 T4 for several). Or tap ✅ on its card.',
   '/tasks — Everyone’s open tasks.',
+  '/edit T3 new wording | 18/12 — Change a task’s wording and/or due date. <code>/edit T3 | 18/12</code> changes only the date.',
   '/cancel T3 — Remove one of your tasks.',
   '/deadlines — Official school deadlines.',
   '/help — This list.',
@@ -24,7 +25,7 @@ const ADMIN_HELP = [
   '/manual — Re-post and pin the user manual.',
   '/quota — Telegram usage and delivery queue.',
 ];
-const BOT_COMMANDS = new Set(['done','start','help','join','task','mine','tasks','cancel','deadlines',
+const BOT_COMMANDS = new Set(['edit','done','start','help','join','task','mine','tasks','cancel','deadlines',
   'assign','deadline','deldeadline','schedule','board','dashboard','quota','setup','identify','enable','disable','manual']);
 const ADMIN_COMMANDS = new Set(['manual','assign','deadline','deldeadline','schedule','board','dashboard','quota']);
 
@@ -88,6 +89,7 @@ function handleEvent_(db, event, at) {
   }
   if (command === 'task') return createTask_(db, event, member, at, fail);
   if (command === 'done') return doneCommand_(db, event, at, fail);
+  if (command === 'edit') return editTask_(db, event, admin, at, fail);
   if (command === 'cancel') {
     const task = taskById_(db, chat, args.split(/\s+/)[0] || '');
     if (!task || task.status !== 'open') return fail('No open task with that ID. Use /mine to see yours.');
@@ -353,6 +355,28 @@ function taskButton_(db, event, key, at) {
   }
 }
 
+// /edit T3 new wording | 18/12  ·  /edit T3 new wording  ·  /edit T3 | 18/12
+function editTask_(db, event, admin, at, fail) {
+  const match = event.args.match(/^(\S+)\s*([\s\S]*)$/);
+  const task = match && taskById_(db, event.chat, match[1]);
+  if (!task || task.status !== 'open') return fail('No open task with that ID. Use <code>/edit T3 new wording | 18/12</code>; IDs are in /mine.');
+  if (task.owner !== event.user && !admin) return fail('Only the task owner or an admin can edit it.');
+  const [description, dueText, ...extra] = match[2].split('|').map(part => part.trim());
+  if (extra.length || (!description && !dueText)) {
+    return fail('Use <code>/edit ' + task.id + ' new wording</code>, <code>/edit ' + task.id + ' | 18/12</code> or both.');
+  }
+  if (description.length > 300) return fail('Keep the task to one line under 300 characters.');
+  const today = localDate_(at);
+  const due = dueText ? parseDate_(dueText, today) : task.due;
+  if (!due) return fail('I couldn’t read that date. Use a format like 18/12.');
+  if (dueText && due < today) return fail('That due date has already passed.');
+  audit_(db, event, 'edit', task.id, at);
+  const updated = {...task, description:description || task.description, due, lastEvent:event.id};
+  db.put('Tasks', task.id, updated);
+  editCard_(db, updated, event);
+  refreshDashboard_(db, event.chat, at);
+}
+
 function completeTask_(db, event, task, at) {
   const key = event.chat + ':' + event.user;
   db.put('ProgressHistory', event.id + ':' + task.id, {chat:event.chat, task:task.id, user:event.user, at,
@@ -502,6 +526,7 @@ function manualText_(db, chat) {
     '/mine — your open tasks and their IDs',
     '/done T2 — mark a task done, in any order',
     '/tasks — everyone’s open tasks',
+    '/edit T3 new wording | 18/12 — change a task (either part)',
     '/cancel T3 — remove one of your tasks',
     '/deadlines — official school deadlines',
     '/help — full command list',

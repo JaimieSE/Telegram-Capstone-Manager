@@ -145,6 +145,7 @@ function claimGroup_(db, config, event) {
 // The menu Telegram shows when someone types "/". Admins see the admin commands too.
 const MEMBER_MENU = [['task','Add what you are working on'], ['mine','Your open tasks and their IDs'],
   ['done','Mark a task done, e.g. /done T2'],
+  ['edit','Change a task: /edit T3 new wording | 18/12'],
   ['tasks','Everyone’s open tasks'], ['cancel','Remove one of your tasks (e.g. /cancel T3)'],
   ['deadlines','Official school deadlines'], ['help','How to use the bot']];
 const ADMIN_MENU = [['assign','Hand a task to someone (/assign T3 @name)'],

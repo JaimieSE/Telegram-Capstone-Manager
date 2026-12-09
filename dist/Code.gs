@@ -444,11 +444,13 @@ const ADMIN_HELP = [
   '/deldeadline D1 — Remove an official deadline.',
   '/schedule — Show or change check-in times, e.g. <code>/schedule check fri@18:00</code>.',
   '/board — Refresh the pinned board. <code>/board reset</code> posts and pins a new one.',
-  '/setup — Run in a new group (or topic) to move the bot there and check its permissions.',
+  '/setup — Run in a new group or topic: makes it the bot’s home (cards, check-ins, board) and checks permissions.',
+  '/setup deadlines — Post official school deadline reminders in this topic instead.',
+  '/enable — Let the bot take commands in this topic too. /disable — Ignore commands here.',
   '/quota — Telegram usage and delivery queue.',
 ];
 const BOT_COMMANDS = new Set(['start','help','join','task','mine','tasks','cancel','deadlines',
-  'assign','deadline','deldeadline','schedule','board','dashboard','quota','setup','identify']);
+  'assign','deadline','deldeadline','schedule','board','dashboard','quota','setup','identify','enable','disable']);
 const ADMIN_COMMANDS = new Set(['assign','deadline','deldeadline','schedule','board','dashboard','quota']);
 
 function handleEvent_(db, event, at) {
@@ -465,6 +467,10 @@ function handleEvent_(db, event, at) {
   if (command === 'setup' || command === 'identify') {
     if (!admin) return;
     return setupReport_(db, event);
+  }
+  if (command === 'enable' || command === 'disable') {
+    if (!admin) return;
+    return toggleTopic_(db, event);
   }
   if (event.callbackId) {
     if (event.text.startsWith('c:')) return taskButton_(db, event, key, at);
@@ -680,7 +686,9 @@ function postDeadlineNote_(db, item, now, kind, background = false) {
   if (db.get('ScheduledJobs', key)) return;
   removeMessage_(db, item.chat, item.note);
   db.put('Deadlines', item.id, {...item, noteJob:key, note:''});
+  const group = db.get('Settings', 'group:' + item.chat) || {};
   enqueue_(db, key, item.chat, deadlineNoteText_(item, localDate_(now), kind), {background,
+    thread:group.deadlineThread !== undefined ? group.deadlineThread : group.thread,
     effect:{type:'slot', table:'Deadlines', key:item.id, field:'note'}, params:{parse_mode:'HTML'}});
 }
 
@@ -811,14 +819,51 @@ function saveProgress_(db, event, key, state, at, fail) {
   refreshDashboard_(db, event.chat, at);
 }
 
+function topicsOf_(group) {
+  return group?.threads || [group?.thread || null];
+}
+
+function topicEnabled_(group, thread) {
+  return topicsOf_(group).includes(thread || null);
+}
+
+function topicName_(thread) {
+  return thread ? 'this topic' : 'the General chat';
+}
+
+function toggleTopic_(db, event) {
+  const key = 'group:' + event.chat;
+  const group = db.get('Settings', key) || {active:true};
+  const here = event.thread || null;
+  const topics = topicsOf_(group).filter(thread => thread !== here);
+  if (event.command === 'enable') topics.push(here);
+  if (event.command === 'disable' && (group.thread || null) === here) {
+    event.keep = true;
+    return reply_(db, event, 'This is the bot’s home topic. Run /setup in another topic first to move it.');
+  }
+  db.put('Settings', key, {...group, threads:topics});
+  reply_(db, event, (event.command === 'enable' ? '✅ Commands now work in ' : '🔕 Commands are now ignored in ') +
+    topicName_(here) + '. Active in ' + topics.length + ' topic' + (topics.length === 1 ? '' : 's') + '.');
+}
+
 function setupReport_(db, event) {
   const rights = event.rights;
   const groupKey = 'group:' + event.chat;
-  db.put('Settings', groupKey, {...db.get('Settings', groupKey), active:true, thread:event.thread || null});
+  const group = db.get('Settings', groupKey) || {};
+  const here = event.thread || null;
+  const topics = [...new Set([...(group.threads || (group.thread !== undefined ? [group.thread || null] : [])), here])];
+  if (event.command === 'identify' || event.args.toLowerCase() !== 'deadlines') {
+    db.put('Settings', groupKey, {...group, active:true, thread:here, threads:topics});
+  } else {
+    db.put('Settings', groupKey, {...group, active:true, deadlineThread:here, threads:topics});
+    return reply_(db, event, '🎓 Official deadline reminders will be posted in ' + topicName_(here) + '.');
+  }
   if (event.command === 'identify') return;
   const tick = ok => ok ? '✅' : '❌';
   const lines = ['⚙️ <b>Setup</b>',
-    tick(true) + ' This ' + (event.thread ? 'topic' : 'group') + ' is now the bot’s home. Group ID <code>' + event.chat + '</code>'];
+    tick(true) + ' ' + (here ? 'This topic' : 'This chat') + ' is now the bot’s home: task cards, check-ins and the board go here. Group ID <code>' + event.chat + '</code>',
+    tick(true) + ' Taking commands in ' + topics.length + ' topic' + (topics.length === 1 ? '' : 's') +
+      '. Use /enable or /disable in a topic to change that.'];
   if (rights) {
     lines.push(tick(rights.admin) + ' Bot is an admin',
       tick(rights.delete) + ' Delete Messages permission' + (rights.delete ? '' : ' — needed to keep the chat clean'),
@@ -1150,8 +1195,8 @@ function claimGroup_(db, config, event) {
     }
     audit_(db, event, 'setup', previous || '', Date.now());
   }
-  db.put('Settings', 'group:' + event.chat, {...db.get('Settings', 'group:' + event.chat),
-    active:true, thread:event.thread || null});
+  // Topic choices are made by the /setup handler; a fresh group starts with none.
+  db.put('Settings', 'group:' + event.chat, {...db.get('Settings', 'group:' + event.chat), active:true});
   const key = event.chat + ':' + event.user;
   db.put('Members', key, {...db.get('Members', key), chat:event.chat, user:event.user, role:'admin',
     name:event.name || 'Project administrator', username:event.username || ''});
@@ -1263,7 +1308,13 @@ function acceptEvent_(db, config, event) {
 
 function botInput_(db, config, group, event) {
   if (event.command === 'identify' || event.command === 'setup') return event.user === config.ADMIN_ID;
-  if ((group.thread || null) !== (event.thread || null)) return false;
+  // Topic switches work from any topic, but only for admins.
+  if (event.command === 'enable' || event.command === 'disable') {
+    return event.user === config.ADMIN_ID || db.get('Members', event.chat + ':' + event.user)?.role === 'admin';
+  }
+  // Buttons and prompt replies are tied to the bot's own messages, so they work wherever those are.
+  // Commands are only taken in topics the admin has switched on.
+  if (event.command && !topicEnabled_(group, event.thread)) return false;
   if (event.callbackId) return /^(?:c:|p:)/.test(event.text);
   if (event.command) return BOT_COMMANDS.has(event.command);
   const state = db.get('ConversationStates', event.chat + ':' + event.user);

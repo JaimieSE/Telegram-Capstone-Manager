@@ -80,6 +80,17 @@ Status:
 - **Done** edits the same card to `✅ Complete` and adds a line such as `John: 2 tasks left · next: Slides (Fri 18/12)` or `all tasks done 🎉`. The finished card removes itself after 24 hours. The Sheet and the pinned board keep the record.
 - **Not done** posts a short prompt. Reply to it with a progress note. The note goes on the card (`❌ Not done — "waiting on data"`), and the due date carries over to next Friday. Your reply and the prompt are then removed.
 
+### Choosing which topics the bot uses
+
+In a group with Topics turned on, the bot only takes commands in topics an admin has switched on. Everywhere else it stays silent and leaves messages alone.
+
+- `/setup` in a topic makes it the **home topic**: task cards, Friday check-ins, the Monday message and the pinned board go there. That topic is switched on.
+- `/setup deadlines` in another topic sends 🎓 school deadline reminders there instead.
+- `/enable` in any other topic lets people use commands there too (for example `/mine`). `/disable` switches it off again. The home topic cannot be disabled.
+- Done and Not done buttons and replies to the bot's prompts always work, because they belong to the bot's own messages.
+
+Example: a **Tasks** topic as home, a **Deadlines** topic with `/setup deadlines`, and General left off so normal chat is never touched.
+
 ### The pinned board
 
 A single pinned message, edited in place, shows **🎓 School deadlines** separately from **👥 Team tasks**, plus how many tasks were done this week. `/board reset` posts and pins a fresh one if it was deleted.
@@ -101,6 +112,8 @@ A single pinned message, edited in place, shows **🎓 School deadlines** separa
 | Admin | `/schedule`, `/schedule check fri@18:00`, `/schedule deadlines 7,3,1,0` | View or change times |
 | Admin | `/board`, `/board reset` | Refresh or re-create the pinned board |
 | Admin | `/setup` | Make this group (or forum topic) the bot's home and check its permissions |
+| Admin | `/setup deadlines` | Post official school deadline reminders in this topic |
+| Admin | `/enable`, `/disable` | Switch the bot on or off for commands in this topic |
 | Admin | `/quota` | Telegram usage and queue |
 
 People are registered automatically the first time they use the bot. Someone needs to have used it once (for example with `/join`) before an admin can assign them by `@username`.

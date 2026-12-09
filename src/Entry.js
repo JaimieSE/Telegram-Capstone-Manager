@@ -133,8 +133,8 @@ function claimGroup_(db, config, event) {
     }
     audit_(db, event, 'setup', previous || '', Date.now());
   }
-  db.put('Settings', 'group:' + event.chat, {...db.get('Settings', 'group:' + event.chat),
-    active:true, thread:event.thread || null});
+  // Topic choices are made by the /setup handler; a fresh group starts with none.
+  db.put('Settings', 'group:' + event.chat, {...db.get('Settings', 'group:' + event.chat), active:true});
   const key = event.chat + ':' + event.user;
   db.put('Members', key, {...db.get('Members', key), chat:event.chat, user:event.user, role:'admin',
     name:event.name || 'Project administrator', username:event.username || ''});
@@ -246,7 +246,13 @@ function acceptEvent_(db, config, event) {
 
 function botInput_(db, config, group, event) {
   if (event.command === 'identify' || event.command === 'setup') return event.user === config.ADMIN_ID;
-  if ((group.thread || null) !== (event.thread || null)) return false;
+  // Topic switches work from any topic, but only for admins.
+  if (event.command === 'enable' || event.command === 'disable') {
+    return event.user === config.ADMIN_ID || db.get('Members', event.chat + ':' + event.user)?.role === 'admin';
+  }
+  // Buttons and prompt replies are tied to the bot's own messages, so they work wherever those are.
+  // Commands are only taken in topics the admin has switched on.
+  if (event.command && !topicEnabled_(group, event.thread)) return false;
   if (event.callbackId) return /^(?:c:|p:)/.test(event.text);
   if (event.command) return BOT_COMMANDS.has(event.command);
   const state = db.get('ConversationStates', event.chat + ':' + event.user);

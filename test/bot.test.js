@@ -310,3 +310,42 @@ test('card edits always send the latest text; 429 is retried', () => {
   c.deliver_(db,{GROUP_ID:'-1'},1,now + 10000);
   assert.equal(db.get('ScheduledJobs','reminder').state,'pending');
 });
+
+test('bot only takes commands in topics an admin has switched on', () => {
+  const {context:c, db} = bot();
+  const config = {GROUP_ID:'-1', ADMIN_ID:'10'};
+  const admin = {user:'10', name:'Owner', username:'owner'};
+  // Home topic 206 via /setup; topic 300 is off.
+  c.acceptEvent_(db, config, event(70, {...admin, command:'setup', thread:206}));
+  assert.deepEqual(db.get('Settings','group:-1').threads, [206], 'General is off unless enabled');
+  c.acceptEvent_(db, config, event(71, {...admin, command:'disable'}));
+  assert.deepEqual(db.get('Settings','group:-1').threads, [206]);
+  c.acceptEvent_(db, config, event(72, {command:'task', args:'off-topic task', thread:300}));
+  assert.equal(db.get('Tasks','T1'), undefined);
+  assert.equal(db.get('ScheduledJobs','delete:u72'), undefined, 'ignored messages are left alone');
+  c.acceptEvent_(db, config, event(73, {command:'enable', thread:300}));
+  assert.deepEqual(db.get('Settings','group:-1').threads, [206], 'members cannot switch topics');
+  c.acceptEvent_(db, config, event(74, {...admin, command:'enable', thread:300}));
+  c.acceptEvent_(db, config, event(75, {command:'task', args:'now allowed', thread:300}));
+  assert.equal(db.get('Tasks','T1').description, 'now allowed');
+  // Cards go to the home topic; the home topic cannot be disabled.
+  assert.equal(db.get('ScheduledJobs','card:T1:1').payload.message_thread_id, 206);
+  c.acceptEvent_(db, config, event(76, {...admin, command:'disable', thread:206}));
+  assert.ok(db.get('Settings','group:-1').threads.includes(206));
+  // Buttons on the bot's cards still work from the home topic.
+  db.put('Tasks','T1',{...db.get('Tasks','T1'), card:'777'});
+  c.acceptEvent_(db, config, event(77, {callbackId:'cb', message:'777', thread:206, text:'c:T1:1:y'}));
+  assert.equal(db.get('Tasks','T1').status, 'completed');
+});
+
+test('official deadline reminders can live in their own topic', () => {
+  const {context:c, db} = bot();
+  const config = {GROUP_ID:'-1', ADMIN_ID:'10'};
+  const admin = {user:'10', name:'Owner', username:'owner'};
+  c.acceptEvent_(db, config, event(80, {...admin, command:'setup', thread:206}));
+  c.acceptEvent_(db, config, event(81, {...admin, command:'setup', args:'deadlines', thread:400}));
+  assert.equal(db.get('Settings','group:-1').thread, 206);
+  assert.equal(db.get('Settings','group:-1').deadlineThread, 400);
+  c.acceptEvent_(db, config, event(82, {...admin, command:'deadline', args:'18/12 Final report', thread:206}));
+  assert.equal(db.get('ScheduledJobs','note:D1:new').payload.message_thread_id, 400);
+});

@@ -106,6 +106,7 @@ A single pinned message, edited in place, shows **🎓 School deadlines** separa
 | Everyone | `/task what you are doing` | Add a task for yourself, due on the next check-in day |
 | Everyone | `/task what you are doing \| 18/12` | Same, with your own due date (`18/12`, `18/12/2026` or `2026-12-18`) |
 | Everyone | `/mine`, `/tasks` | Your open tasks, or everyone's |
+| Everyone | `/done T2` | Mark one of your tasks done, in any order (`/done T2 T4` for several). Same as tapping ✅ on its card |
 | Everyone | `/cancel T3` | Remove one of your own tasks |
 | Everyone | `/deadlines` | List official school deadlines |
 | Everyone | `/help` | Commands for your role |

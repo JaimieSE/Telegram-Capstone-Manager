@@ -431,7 +431,8 @@ const MEMBER_HELP = [
   '<b>Your tasks</b>',
   '/task what you are doing — Add a task for yourself. It is due on the next check-in day.',
   '/task what you are doing | 18/12 — Add a task with its own due date.',
-  '/mine — Your open tasks.',
+  '/mine — Your open tasks and their IDs.',
+  '/done T2 — Mark a task done (any order; /done T2 T4 for several). Or tap ✅ on its card.',
   '/tasks — Everyone’s open tasks.',
   '/cancel T3 — Remove one of your tasks.',
   '/deadlines — Official school deadlines.',
@@ -452,7 +453,7 @@ const ADMIN_HELP = [
   '/manual — Re-post and pin the user manual.',
   '/quota — Telegram usage and delivery queue.',
 ];
-const BOT_COMMANDS = new Set(['start','help','join','task','mine','tasks','cancel','deadlines',
+const BOT_COMMANDS = new Set(['done','start','help','join','task','mine','tasks','cancel','deadlines',
   'assign','deadline','deldeadline','schedule','board','dashboard','quota','setup','identify','enable','disable','manual']);
 const ADMIN_COMMANDS = new Set(['manual','assign','deadline','deldeadline','schedule','board','dashboard','quota']);
 
@@ -515,6 +516,7 @@ function handleEvent_(db, event, at) {
       ' (' + relativeDays_(deadlineDays_(item.date, today)) + ')') : ['None added yet.'])].join('\n'), LONG_TTL);
   }
   if (command === 'task') return createTask_(db, event, member, at, fail);
+  if (command === 'done') return doneCommand_(db, event, at, fail);
   if (command === 'cancel') {
     const task = taskById_(db, chat, args.split(/\s+/)[0] || '');
     if (!task || task.status !== 'open') return fail('No open task with that ID. Use /mine to see yours.');
@@ -761,16 +763,7 @@ function taskButton_(db, event, key, at) {
   }
   const week = weekOf_(localDate_(at));
   if (choice === 'y') {
-    db.put('ProgressHistory', event.id, {chat:event.chat, task:task.id, user:event.user, at,
-      remark:'Task completed.'});
-    audit_(db, event, 'complete', task.id, at);
-    const done = {...task, status:'completed', closedAt:at, check:'completed', lastEvent:event.id};
-    db.put('Tasks', task.id, done);
-    recordCheckin_(db, done, week, 'completed', event.id);
-    closePrompt_(db, event.chat, key, task.id);
-    editCard_(db, done, event);
-    removeMessage_(db, event.chat, task.card, CLEANUP_AFTER);
-    refreshDashboard_(db, event.chat, at);
+    completeTask_(db, event, task, at);
     return 'Marked complete ✅';
   }
   if (choice === 'n') {
@@ -787,6 +780,40 @@ function taskButton_(db, event, key, at) {
         reply_markup:{force_reply:true, selective:true}}});
     return 'Reply to the bot’s message with a short progress note.';
   }
+}
+
+function completeTask_(db, event, task, at) {
+  const key = event.chat + ':' + event.user;
+  db.put('ProgressHistory', event.id + ':' + task.id, {chat:event.chat, task:task.id, user:event.user, at,
+    remark:'Task completed.'});
+  audit_(db, event, 'complete', task.id, at);
+  const done = {...task, status:'completed', closedAt:at, check:'completed', lastEvent:event.id};
+  db.put('Tasks', task.id, done);
+  recordCheckin_(db, done, weekOf_(localDate_(at)), 'completed', event.id);
+  closePrompt_(db, event.chat, key, task.id);
+  editCard_(db, done, event);
+  removeMessage_(db, event.chat, task.card, CLEANUP_AFTER);
+  refreshDashboard_(db, event.chat, at);
+}
+
+// /done T2 (or /done T2 T4): finish tasks in any order without scrolling to their cards.
+function doneCommand_(db, event, at, fail) {
+  const ids = event.args.split(/[\s,]+/).filter(Boolean);
+  if (!ids.length) return fail('Say which task, e.g. <code>/done T2</code>. Your task IDs are in /mine.');
+  const tasks = [];
+  for (const id of ids) {
+    const task = taskById_(db, event.chat, id);
+    if (!task || task.status !== 'open') return fail('No open task ' + escapeHtml_(id.toUpperCase()) + '. See /mine.');
+    if (task.owner !== event.user) return fail(escapeHtml_(task.id) + ' is assigned to ' +
+      label_(db, event.chat, task.owner) + '. Only they can mark it done.');
+    tasks.push(task);
+  }
+  for (const task of tasks) completeTask_(db, event, task, at);
+  const left = openTasks_(db, event.chat).filter(task => task.owner === event.user);
+  reply_(db, event, '✅ ' + tasks.map(task => '<code>' + task.id + '</code> ' +
+    escapeHtml_(shorten_(task.description, 50))).join(', ') + ' done. ' + (left.length ?
+    left.length + ' left · next: <code>' + left[0].id + '</code> ' + escapeHtml_(shorten_(left[0].description, 50)) :
+    'All your tasks are done 🎉'));
 }
 
 function recordCheckin_(db, task, week, status, response) {
@@ -901,7 +928,8 @@ function manualText_(db, chat) {
     '',
     '<b>Commands</b>',
     '/task — add a task for yourself',
-    '/mine — your open tasks',
+    '/mine — your open tasks and their IDs',
+    '/done T2 — mark a task done, in any order',
     '/tasks — everyone’s open tasks',
     '/cancel T3 — remove one of your tasks',
     '/deadlines — official school deadlines',
@@ -1252,7 +1280,8 @@ function claimGroup_(db, config, event) {
 }
 
 // The menu Telegram shows when someone types "/". Admins see the admin commands too.
-const MEMBER_MENU = [['task','Add what you are working on'], ['mine','Your open tasks'],
+const MEMBER_MENU = [['task','Add what you are working on'], ['mine','Your open tasks and their IDs'],
+  ['done','Mark a task done, e.g. /done T2'],
   ['tasks','Everyone’s open tasks'], ['cancel','Remove one of your tasks (e.g. /cancel T3)'],
   ['deadlines','Official school deadlines'], ['help','How to use the bot']];
 const ADMIN_MENU = [['assign','Hand a task to someone (/assign T3 @name)'],

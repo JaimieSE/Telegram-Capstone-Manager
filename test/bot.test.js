@@ -357,3 +357,21 @@ test('official deadline reminders can live in their own topic', () => {
   c.acceptEvent_(db, config, event(82, {...admin, command:'deadline', args:'18/12 Final report', thread:206}));
   assert.equal(db.get('ScheduledJobs','note:D1:new').payload.message_thread_id, 400);
 });
+
+test('/done finishes tasks out of order and only for their owner', () => {
+  const {context:c, db, task} = bot();
+  db.put('Tasks','T2',{...task, id:'T2', description:'Second', card:'502', createdAt:2});
+  db.put('Tasks','T3',{...task, id:'T3', description:'Third', card:'503', createdAt:3});
+  c.acceptEvent_(db, {}, event(90, {user:'10', name:'Owner', username:'owner', command:'done', args:'T3'}));
+  assert.equal(db.get('Tasks','T3').status, 'open');
+  assert.equal(db.get('ScheduledJobs','delete:u90'), undefined);
+  c.acceptEvent_(db, {}, event(91, {command:'done', args:'t3'}));
+  assert.equal(db.get('Tasks','T3').status, 'completed');
+  assert.equal(db.get('Tasks','T2').status, 'open');
+  assert.ok(jobs(db,'edit:T3:503').length);
+  assert.ok(db.get('ScheduledJobs','delete:u91'));
+  assert.match(db.get('ScheduledJobs','reply:u91').payload.text,/Third<\/code>|T3<\/code> Third done\. 2 left/);
+  c.acceptEvent_(db, {}, event(92, {command:'done', args:'T100, T2'}));
+  assert.equal(db.get('Tasks','T100').status, 'completed');
+  assert.match(db.get('ScheduledJobs','reply:u92').payload.text,/All your tasks are done/);
+});

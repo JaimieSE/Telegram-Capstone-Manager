@@ -233,6 +233,14 @@ test('/setup from the admin in a new group switches the bot there in one step', 
   assert.equal(db.get('Settings','group:-1').active, false);
   assert.equal(db.get('Members','-200:10').role, 'admin');
   assert.equal(requests[0].method, 'getChatMember');
+  assert.deepEqual(requests.slice(1).map(r => r.scope.type), ['chat','chat_administrators']);
+  assert.ok(requests[2].commands.some(item => item.command === 'deadline'));
+  assert.ok(!requests[1].commands.some(item => item.command === 'deadline'));
+  const manualKey = db.get('Settings','manual:-200').messageJob;
+  assert.match(db.get('ScheduledJobs', manualKey).payload.text,/📖 <b>How to use this bot<\/b>/);
+  c.applyDelivery_(db, db.get('ScheduledJobs', manualKey), manualKey, {message_id:44});
+  assert.equal(db.get('Settings','manual:-200').message, '44');
+  assert.equal(db.get('ScheduledJobs','pin:' + manualKey).payload.message_id, 44);
   const report = db.get('ScheduledJobs','reply:u42').payload.text;
   assert.match(report,/✅ Delete Messages/);
   assert.match(report,/❌ Pin Messages/);

@@ -136,6 +136,8 @@ function applyDelivery_(db, job, key, result) {
     const record = db.get(effect.table, effect.key);
     if (record?.[effect.field + 'Job'] !== key) return;
     db.put(effect.table, effect.key, {...record, [effect.field]:message});
+    if (effect.pin) enqueue_(db, 'pin:' + key, job.chat, '', {method:'pinChatMessage',
+      params:{message_id:Number(message), disable_notification:true}});
     // A completed card is tidied away later; the record stays in the Sheet and on the board.
     if (effect.table === 'Tasks' && record.status !== 'open') {
       removeMessage_(db, job.chat, message, CLEANUP_AFTER);

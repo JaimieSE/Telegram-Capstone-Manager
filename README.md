@@ -80,6 +80,10 @@ Status:
 - **Done** edits the same card to `✅ Complete` and adds a line such as `John: 2 tasks left · next: Slides (Fri 18/12)` or `all tasks done 🎉`. The finished card removes itself after 24 hours. The Sheet and the pinned board keep the record.
 - **Not done** posts a short prompt. Reply to it with a progress note. The note goes on the card (`❌ Not done — "waiting on data"`), and the due date carries over to next Friday. Your reply and the prompt are then removed.
 
+### Manual and command menu
+
+`/setup` posts a pinned **📖 How to use this bot** message that explains the weekly routine and the commands. Each new manual replaces the old one. It also fills in Telegram's command menu (type `/`). Group admins see the admin commands as well; everyone else sees only theirs. `/manual` re-posts the manual, for example after changing the schedule.
+
 ### Choosing which topics the bot uses
 
 In a group with Topics turned on, the bot only takes commands in topics an admin has switched on. Everywhere else it stays silent and leaves messages alone.
@@ -114,6 +118,7 @@ A single pinned message, edited in place, shows **🎓 School deadlines** separa
 | Admin | `/setup` | Make this group (or forum topic) the bot's home and check its permissions |
 | Admin | `/setup deadlines` | Post official school deadline reminders in this topic |
 | Admin | `/enable`, `/disable` | Switch the bot on or off for commands in this topic |
+| Admin | `/manual` | Re-post and pin the user manual |
 | Admin | `/quota` | Telegram usage and queue |
 
 People are registered automatically the first time they use the bot. Someone needs to have used it once (for example with `/join`) before an admin can assign them by `@username`.

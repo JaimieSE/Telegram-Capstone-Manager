@@ -20,11 +20,12 @@ const ADMIN_HELP = [
   '/setup — Run in a new group or topic: makes it the bot’s home (cards, check-ins, board) and checks permissions.',
   '/setup deadlines — Post official school deadline reminders in this topic instead.',
   '/enable — Let the bot take commands in this topic too. /disable — Ignore commands here.',
+  '/manual — Re-post and pin the user manual.',
   '/quota — Telegram usage and delivery queue.',
 ];
 const BOT_COMMANDS = new Set(['start','help','join','task','mine','tasks','cancel','deadlines',
-  'assign','deadline','deldeadline','schedule','board','dashboard','quota','setup','identify','enable','disable']);
-const ADMIN_COMMANDS = new Set(['assign','deadline','deldeadline','schedule','board','dashboard','quota']);
+  'assign','deadline','deldeadline','schedule','board','dashboard','quota','setup','identify','enable','disable','manual']);
+const ADMIN_COMMANDS = new Set(['manual','assign','deadline','deldeadline','schedule','board','dashboard','quota']);
 
 function handleEvent_(db, event, at) {
   const {chat, user, command, args} = event;
@@ -127,6 +128,7 @@ function handleEvent_(db, event, at) {
   }
   if (command === 'schedule') return configureSchedule_(db, event, fail);
   if (command === 'quota') return say(quotaReport_(db, at), LONG_TTL);
+  if (command === 'manual') return postManual_(db, chat, at);
 }
 
 function registerMember_(db, event) {
@@ -447,5 +449,48 @@ function setupReport_(db, event) {
   }
   lines.push('', 'Next: everyone sends <code>/task what you are doing</code>. Admins add school dates with <code>/deadline 18/12 Final report</code>.');
   reply_(db, event, lines.join('\n'), {ttl:LONG_TTL});
+  postManual_(db, event.chat, Date.now());
   refreshDashboard_(db, event.chat, Date.now(), event.id);
+}
+
+function manualText_(db, chat) {
+  const schedule = schedule_(db, chat);
+  return ['📖 <b>How to use this bot</b>',
+    '',
+    '<b>1. Start of the week</b> — post what you are working on:',
+    '<code>/task making dashboard</code>',
+    'It is due on ' + showTime_(schedule.check).split(' ')[0] + ' by default. Pick a date with <code>/task making dashboard | 18/12</code>.',
+    'You get a task card showing Task, Assigned, Due and Status.',
+    '',
+    '<b>2. ' + showTime_(schedule.check) + '</b> — your cards are re-posted and you are tagged.',
+    '✅ <b>Done</b> marks the card Complete and shows what you have left.',
+    '❌ <b>Not done</b> asks for a short note — reply to the bot’s message. The task moves to next week.',
+    'Only the person assigned can tap the buttons.',
+    '',
+    '<b>3. School deadlines</b> 🎓 are separate from our own weekly tasks. The bot reminds everyone ' +
+      schedule.deadlines.join(', ') + ' days before.',
+    '',
+    '<b>Commands</b>',
+    '/task — add a task for yourself',
+    '/mine — your open tasks',
+    '/tasks — everyone’s open tasks',
+    '/cancel T3 — remove one of your tasks',
+    '/deadlines — official school deadlines',
+    '/help — full command list',
+    '',
+    '<b>Admins</b>: <code>/task @name …</code>, /assign, /deadline, /deldeadline, /schedule, /board, /enable, /disable, /setup.',
+    '',
+    '<i>Your commands and replies disappear once they are saved, to keep the chat clean. The pinned board shows everything that is still open.</i>',
+  ].join('\n');
+}
+
+// One pinned manual per group; posting a new one removes the old one.
+function postManual_(db, chat, now) {
+  const key = 'manual:' + chat;
+  const record = db.get('Settings', key) || {};
+  const job = key + ':' + ((record.revision || 0) + 1);
+  removeMessage_(db, chat, record.message);
+  db.put('Settings', key, {revision:(record.revision || 0) + 1, messageJob:job, message:''});
+  enqueue_(db, job, chat, manualText_(db, chat), {params:{parse_mode:'HTML', disable_notification:true},
+    effect:{type:'slot', table:'Settings', key, field:'message', pin:true}});
 }

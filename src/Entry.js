@@ -139,6 +139,24 @@ function claimGroup_(db, config, event) {
   db.put('Members', key, {...db.get('Members', key), chat:event.chat, user:event.user, role:'admin',
     name:event.name || 'Project administrator', username:event.username || ''});
   event.rights = botRights_(config, event.chat);
+  setCommandMenu_(config, event.chat);
+}
+
+// The menu Telegram shows when someone types "/". Admins see the admin commands too.
+const MEMBER_MENU = [['task','Add what you are working on'], ['mine','Your open tasks'],
+  ['tasks','Everyone’s open tasks'], ['cancel','Remove one of your tasks (e.g. /cancel T3)'],
+  ['deadlines','Official school deadlines'], ['help','How to use the bot']];
+const ADMIN_MENU = [['assign','Hand a task to someone (/assign T3 @name)'],
+  ['deadline','Add a school deadline (/deadline 18/12 Title)'], ['deldeadline','Remove a school deadline'],
+  ['schedule','Check-in and reminder times'], ['board','Refresh the pinned board'],
+  ['manual','Re-post the pinned manual'], ['enable','Use the bot in this topic'],
+  ['disable','Stop using the bot in this topic'], ['setup','Make this the bot’s home and check permissions']];
+
+function setCommandMenu_(config, chat) {
+  const list = items => items.map(([command, description]) => ({command, description}));
+  telegram_(config, 'setMyCommands', {commands:list(MEMBER_MENU), scope:{type:'chat', chat_id:Number(chat)}});
+  telegram_(config, 'setMyCommands', {commands:list([...MEMBER_MENU, ...ADMIN_MENU]),
+    scope:{type:'chat_administrators', chat_id:Number(chat)}});
 }
 
 function botRights_(config, chat) {

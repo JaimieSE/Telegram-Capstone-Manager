@@ -219,7 +219,11 @@ function normalizeEvent_(update, config) {
   const name = command?.[1]?.toLowerCase();
   // Another group: only the configured admin's /setup is accepted, which moves the bot there.
   if (chat !== config.GROUP_ID && !(name === 'setup' && String(from.id) === config.ADMIN_ID)) return null;
-  const original = message.reply_to_message;
+  // In forum topics Telegram marks every message as a reply to the topic's opening message.
+  // That is not a real reply, so it must not decide who a task belongs to.
+  const reply = message.reply_to_message;
+  const original = reply && !reply.forum_topic_created &&
+    !(message.is_topic_message && reply.message_id === message.message_thread_id) ? reply : null;
   if (!callback && !command && !(original?.from?.is_bot &&
       original.from.username?.toLowerCase() === (config.BOT_USERNAME || '').toLowerCase())) return null;
   const author = original?.from && !original.from.is_bot ? original.from : null;

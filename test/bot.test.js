@@ -375,3 +375,21 @@ test('/done finishes tasks out of order and only for their owner', () => {
   assert.equal(db.get('Tasks','T100').status, 'completed');
   assert.match(db.get('ScheduledJobs','reply:u92').payload.text,/All your tasks are done/);
 });
+
+test('in a forum topic a member’s /task is theirs, not the topic creator’s', () => {
+  const {context:c, db} = bot();
+  const config = {GROUP_ID:'-1', BOT_USERNAME:'capstone_bot', ADMIN_ID:'10'};
+  db.put('Settings','group:-1',{active:true, thread:206, threads:[206]});
+  const update = {update_id:95, message:{chat:{id:-1,type:'supergroup'}, message_id:300,
+    from:{id:20, first_name:'John', username:'john'}, is_topic_message:true, message_thread_id:206,
+    text:'/task@capstone_bot making dashboard',
+    reply_to_message:{message_id:206, from:{id:10, first_name:'Owner'}, forum_topic_created:{name:'Tasks'}}}};
+  const normalized = c.normalizeEvent_(update, config);
+  assert.equal(normalized.sourceUser, '');
+  c.acceptEvent_(db, config, normalized);
+  assert.equal(db.get('Tasks','T1').owner, '20');
+  assert.equal(db.get('Tasks','T1').description, 'making dashboard');
+  // A member replying to a teammate's message with /task gets the task themselves.
+  c.handleEvent_(db, event(96, {command:'task', args:'review slides', sourceUser:'10', sourceName:'Owner'}), monday);
+  assert.equal(db.get('Tasks','T2').owner, '20');
+});

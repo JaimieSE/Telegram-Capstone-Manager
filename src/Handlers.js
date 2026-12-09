@@ -208,7 +208,7 @@ function createTask_(db, event, member, at, fail) {
     if (!target) return fail('I don’t know @' + escapeHtml_(handle[1]) + ' yet. Ask them to send /join once.');
     owner = target.user;
     text = text.slice(handle[0].length);
-  } else if (event.sourceUser && event.sourceUser !== user) {
+  } else if (event.sourceUser && event.sourceUser !== user && admin) {
     // Replying to a teammate's message assigns the task to them.
     registerMember_(db, {chat, user:event.sourceUser, name:event.sourceName, username:event.sourceUsername});
     owner = event.sourceUser;

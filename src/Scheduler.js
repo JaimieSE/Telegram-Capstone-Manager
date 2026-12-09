@@ -109,7 +109,7 @@ function dashboardText_(db, chat, now) {
   const lines = ['📋 <b>Capstone board</b>', '', '🎓 <b>School deadlines</b>',
     ...(deadlines.length ? deadlines.slice(0, 6).map(item => '• ' + showDate_(item.date) + ' — ' +
       escapeHtml_(shorten_(item.title, 60)) + ' (' + relativeDays_(deadlineDays_(item.date, today)) + ')') :
-      ['None yet. Admins: <code>/deadline 18/12 Final report</code>']),
+      ['None yet. Add one: <code>/deadline 18/12 Final report</code>']),
     '', '👥 <b>Team tasks</b> · check-in ' + showTime_(schedule.check),
     ...(open.length ? open.slice(0, 15).map(task => '• ' + label_(db, chat, task.owner) + ' — ' +
       escapeHtml_(shorten_(task.description, 60)) + ' · ' + showDate_(task.due) +

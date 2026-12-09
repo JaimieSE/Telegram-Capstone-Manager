@@ -147,9 +147,9 @@ const MEMBER_MENU = [['task','Add what you are working on'], ['mine','Your open 
   ['done','Mark a task done, e.g. /done T2'],
   ['edit','Change a task: /edit T3 new wording | 18/12'],
   ['tasks','Everyone’s open tasks'], ['cancel','Remove one of your tasks (e.g. /cancel T3)'],
-  ['deadlines','Official school deadlines'], ['help','How to use the bot']];
+  ['deadlines','Official school deadlines'],
+  ['deadline','Add a school deadline (/deadline 18/12 Title)'], ['deldeadline','Remove a deadline you added'], ['help','How to use the bot']];
 const ADMIN_MENU = [['assign','Hand a task to someone (/assign T3 @name)'],
-  ['deadline','Add a school deadline (/deadline 18/12 Title)'], ['deldeadline','Remove a school deadline'],
   ['schedule','Check-in and reminder times'], ['board','Refresh the pinned board'],
   ['manual','Re-post the pinned manual'], ['enable','Use the bot in this topic'],
   ['disable','Stop using the bot in this topic'], ['setup','Make this the bot’s home and check permissions']];

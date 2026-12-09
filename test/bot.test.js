@@ -181,9 +181,14 @@ test('Friday check-in reposts one card per open task with a ping; Saturday only 
 test('official deadlines are separate, remind on schedule and replace their previous reminder', () => {
   const {context:c, db} = bot();
   c.handleEvent_(db, event(13, {user:'10', command:'deadline', args:'18/12 Final report submission'}), monday);
-  c.handleEvent_(db, event(14, {command:'deadline', args:'18/12 Not allowed'}), monday);
+  c.handleEvent_(db, event(14, {command:'deadline', args:'20/12 Poster upload'}), monday);
   assert.equal(db.get('Deadlines','D1').date,'2026-12-18');
-  assert.equal(db.get('Deadlines','D2'), undefined);
+  assert.equal(db.get('Deadlines','D2').title,'Poster upload', 'members can add deadlines');
+  // Members remove only their own; the admin can remove any.
+  c.handleEvent_(db, event(15, {command:'deldeadline', args:'D1'}), monday);
+  assert.equal(db.get('Deadlines','D1').status,'active');
+  c.handleEvent_(db, event(16, {command:'deldeadline', args:'D2'}), monday);
+  assert.equal(db.get('Deadlines','D2').status,'removed');
   const note = db.get('ScheduledJobs','note:D1:new').payload;
   assert.match(note.text,/🎓 <b>OFFICIAL DEADLINE ADDED<\/b>\nFinal report submission\n<b>Due:<\/b> Fri 18\/12\/2026/);
   deliver(c, db, 'note:D1:new', 800);

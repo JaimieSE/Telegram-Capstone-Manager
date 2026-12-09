@@ -464,7 +464,9 @@ const MEMBER_HELP = [
   '/tasks — Everyone’s open tasks.',
   '/edit T3 new wording | 18/12 — Change a task’s wording and/or due date. <code>/edit T3 | 18/12</code> changes only the date.',
   '/cancel T3 — Remove one of your tasks.',
-  '/deadlines — Official school deadlines.',
+  '/deadline 18/12 Final report — Add an official school deadline.',
+  '/deadlines — Official school deadlines and their IDs.',
+  '/deldeadline D1 — Remove a deadline you added.',
   '/help — This list.',
 ];
 const ADMIN_HELP = [
@@ -472,8 +474,7 @@ const ADMIN_HELP = [
   '<b>Admin</b>',
   '/task @name what they are doing — Add a task for someone else. Or reply to their message with /task.',
   '/assign T3 @name — Hand a task to someone else.',
-  '/deadline 18/12 Final report — Add an official school deadline.',
-  '/deldeadline D1 — Remove an official deadline.',
+  '/deldeadline D1 — Remove any official deadline.',
   '/schedule — Show or change check-in times, e.g. <code>/schedule check fri@18:00</code>.',
   '/board — Refresh the pinned board. <code>/board reset</code> posts and pins a new one.',
   '/setup — Run in a new group or topic: makes it the bot’s home (cards, check-ins, board) and checks permissions.',
@@ -484,7 +485,7 @@ const ADMIN_HELP = [
 ];
 const BOT_COMMANDS = new Set(['edit','done','start','help','join','task','mine','tasks','cancel','deadlines',
   'assign','deadline','deldeadline','schedule','board','dashboard','quota','setup','identify','enable','disable','manual']);
-const ADMIN_COMMANDS = new Set(['manual','assign','deadline','deldeadline','schedule','board','dashboard','quota']);
+const ADMIN_COMMANDS = new Set(['manual','assign','schedule','board','dashboard','quota']);
 
 function handleEvent_(db, event, at) {
   const {chat, user, command, args} = event;
@@ -578,6 +579,7 @@ function handleEvent_(db, event, at) {
   if (command === 'deldeadline') {
     const item = db.get('Deadlines', (args.split(/\s+/)[0] || '').toUpperCase());
     if (!item || item.chat !== chat || item.status !== 'active') return fail('No active deadline with that ID. See /deadlines.');
+    if (item.createdBy !== user && !admin) return fail('Only the person who added ' + item.id + ' or an admin can remove it.');
     audit_(db, event, 'deldeadline', item.id, at);
     db.put('Deadlines', item.id, {...item, status:'removed', noteJob:''});
     removeMessage_(db, chat, item.note);
@@ -959,7 +961,7 @@ function setupReport_(db, event) {
       lines.push('', 'Open group settings → Administrators → add the bot with Delete Messages and Pin Messages, then send /setup again.');
     }
   }
-  lines.push('', 'Next: everyone sends <code>/task what you are doing</code>. Admins add school dates with <code>/deadline 18/12 Final report</code>.');
+  lines.push('', 'Next: everyone sends <code>/task what you are doing</code>. Anyone can add school dates with <code>/deadline 18/12 Final report</code>.');
   reply_(db, event, lines.join('\n'), {ttl:LONG_TTL});
   postManual_(db, event.chat, Date.now());
   refreshDashboard_(db, event.chat, Date.now(), event.id);
@@ -989,10 +991,11 @@ function manualText_(db, chat) {
     '/tasks — everyone’s open tasks',
     '/edit T3 new wording | 18/12 — change a task (either part)',
     '/cancel T3 — remove one of your tasks',
+    '/deadline 18/12 Final report — add a school deadline',
     '/deadlines — official school deadlines',
     '/help — full command list',
     '',
-    '<b>Admins</b>: <code>/task @name …</code>, /assign, /deadline, /deldeadline, /schedule, /board, /enable, /disable, /setup.',
+    '<b>Admins</b>: <code>/task @name …</code>, /assign, /deldeadline (any), /schedule, /board, /enable, /disable, /setup.',
     '',
     '<i>Your commands and replies disappear once they are saved, to keep the chat clean. The pinned board shows everything that is still open.</i>',
   ].join('\n');
@@ -1121,7 +1124,7 @@ function dashboardText_(db, chat, now) {
   const lines = ['📋 <b>Capstone board</b>', '', '🎓 <b>School deadlines</b>',
     ...(deadlines.length ? deadlines.slice(0, 6).map(item => '• ' + showDate_(item.date) + ' — ' +
       escapeHtml_(shorten_(item.title, 60)) + ' (' + relativeDays_(deadlineDays_(item.date, today)) + ')') :
-      ['None yet. Admins: <code>/deadline 18/12 Final report</code>']),
+      ['None yet. Add one: <code>/deadline 18/12 Final report</code>']),
     '', '👥 <b>Team tasks</b> · check-in ' + showTime_(schedule.check),
     ...(open.length ? open.slice(0, 15).map(task => '• ' + label_(db, chat, task.owner) + ' — ' +
       escapeHtml_(shorten_(task.description, 60)) + ' · ' + showDate_(task.due) +
@@ -1352,9 +1355,9 @@ const MEMBER_MENU = [['task','Add what you are working on'], ['mine','Your open 
   ['done','Mark a task done, e.g. /done T2'],
   ['edit','Change a task: /edit T3 new wording | 18/12'],
   ['tasks','Everyone’s open tasks'], ['cancel','Remove one of your tasks (e.g. /cancel T3)'],
-  ['deadlines','Official school deadlines'], ['help','How to use the bot']];
+  ['deadlines','Official school deadlines'],
+  ['deadline','Add a school deadline (/deadline 18/12 Title)'], ['deldeadline','Remove a deadline you added'], ['help','How to use the bot']];
 const ADMIN_MENU = [['assign','Hand a task to someone (/assign T3 @name)'],
-  ['deadline','Add a school deadline (/deadline 18/12 Title)'], ['deldeadline','Remove a school deadline'],
   ['schedule','Check-in and reminder times'], ['board','Refresh the pinned board'],
   ['manual','Re-post the pinned manual'], ['enable','Use the bot in this topic'],
   ['disable','Stop using the bot in this topic'], ['setup','Make this the bot’s home and check permissions']];

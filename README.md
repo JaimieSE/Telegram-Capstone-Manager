@@ -110,12 +110,14 @@ A single pinned message, edited in place, shows **🎓 School deadlines** separa
 | Everyone | `/done T2` | Mark one of your tasks done, in any order (`/done T2 T4` for several). Same as tapping ✅ on its card |
 | Everyone | `/edit T3 new wording \| 18/12` | Change your task's wording, due date or both (`/edit T3 \| 18/12` changes only the date). Admins can edit anyone's. The card updates in place |
 | Everyone | `/cancel T3` | Remove one of your own tasks |
+| Everyone | `/deadline 18/12 Final report submission` | Add an official school deadline |
 | Everyone | `/deadlines` | List official school deadlines |
+| Everyone | `/deldeadline D1` | Remove a deadline you added |
 | Everyone | `/help` | Commands for your role |
 | Admin | `/task @john write report` | Add a task for someone. Or reply to their message with `/task` to turn it into their task |
 | Admin | `/assign T3 @mary` | Hand a task to someone else (their card is re-posted with a ping) |
-| Admin | `/deadline 18/12 Final report submission` | Add an official school deadline |
-| Admin | `/deldeadline D1` | Remove an official deadline |
+
+| Admin | `/deldeadline D1` | Remove any official deadline |
 | Admin | `/schedule`, `/schedule check fri@18:00`, `/schedule deadlines 7,3,1,0` | View or change times |
 | Admin | `/board`, `/board reset` | Refresh or re-create the pinned board |
 | Admin | `/setup` | Make this group (or forum topic) the bot's home and check its permissions |

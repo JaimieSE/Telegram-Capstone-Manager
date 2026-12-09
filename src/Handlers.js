@@ -63,7 +63,8 @@ function handleEvent_(db, event, at) {
     return say([...MEMBER_HELP, ...(admin ? ADMIN_HELP : []), '',
       '<b>How it works</b>',
       'Post your tasks at the start of the week. On ' + showTime_(schedule.check) +
-        ' each task card pings its owner: tap ✅ Done or ❌ Not done.',
+        ' each task card pings its owner: tap ✅ Done or ❌ Not done. Tasks with their own due date also ping at ' +
+        DEADLINE_TIME + ' that day.',
       'Commands and replies are removed once recorded. Finished cards clear themselves after a day.',
     ].join('\n'), LONG_TTL);
   }
@@ -282,7 +283,8 @@ function cardMessage_(db, task, now) {
     '⏳ In progress';
   const late = open && task.due < today ? ' ⚠️ overdue' : '';
   const lines = [
-    (task.check === 'waiting' && open ? '🔔 <b>Weekly check-in</b>\n' : '') + '<b>Task:</b>',
+    (task.check === 'waiting' && open ? '🔔 <b>Weekly check-in</b>\n' :
+      open && task.due === today ? '⏰ <b>Due today</b>\n' : '') + '<b>Task:</b>',
     escapeHtml_(task.description),
     '<b>Assigned:</b>',
     who_(db, task.chat, task.owner),
@@ -510,7 +512,7 @@ function manualText_(db, chat) {
     '',
     '<b>1. Start of the week</b> — post what you are working on:',
     '<code>/task making dashboard</code>',
-    'It is due on ' + showTime_(schedule.check).split(' ')[0] + ' by default. Pick a date with <code>/task making dashboard | 18/12</code>.',
+    'It is due on ' + showTime_(schedule.check).split(' ')[0] + ' by default. Pick a date with <code>/task making dashboard | 18/12</code> — you get tagged at 9 AM that day.',
     'You get a task card showing Task, Assigned, Due and Status.',
     '',
     '<b>2. ' + showTime_(schedule.check) + '</b> — your cards are re-posted and you are tagged.',

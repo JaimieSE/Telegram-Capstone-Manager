@@ -415,3 +415,26 @@ test('/edit changes wording and/or due date in place; owner or admin only', () =
   c.acceptEvent_(db, {}, event(104, {user:'10', name:'Owner', username:'owner', command:'edit', args:'T100 admin fix'}));
   assert.equal(db.get('Tasks','T100').description, 'admin fix');
 });
+
+test('tasks with their own due date ping the owner at 9 AM that day, once', () => {
+  const {context:c, db, task} = bot();
+  db.put('Tasks','T100',{...task, due:'2026-12-15'});          // Tuesday
+  db.put('Tasks','T101',{...task, id:'T101', due:'2026-12-16', card:'501'});
+  const tuesday8 = Date.parse('2026-12-15T00:30:00Z');        // 08:30 SGT
+  const tuesday9 = Date.parse('2026-12-15T01:05:00Z');        // 09:05 SGT
+  c.tickGroup_(db,'-1',tuesday8);
+  assert.equal(jobs(db,'card:').length, 0);
+  c.tickGroup_(db,'-1',tuesday9);
+  c.tickGroup_(db,'-1',tuesday9 + 300000);
+  const cards = jobs(db,'card:');
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0][0], 'card:T100:2');
+  assert.equal(cards[0][1].payload.disable_notification, false);
+  assert.match(cards[0][1].payload.text,/⏰ <b>Due today<\/b>/);
+  assert.match(cards[0][1].payload.text,/@john/);
+  assert.ok(db.get('ScheduledJobs','delete:-1:500'), 'old card replaced');
+  // Friday tasks are left to the check-in.
+  const {context:c2, db:db2} = bot();
+  c2.tickGroup_(db2,'-1',Date.parse('2026-12-11T01:05:00Z'));
+  assert.equal(jobs(db2,'card:').length, 0);
+});

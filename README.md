@@ -59,6 +59,7 @@ The bot keeps the chat clean: your command or reply is removed once it has been 
 | Monday 9 AM | One "New week" message: last week's tally, the next school deadline, and a ping for anyone without a task. Last week's message is removed. |
 | Any time | Everyone posts what they're doing: `/task making dashboard`. A task card appears. The due date is that week's Friday unless you add one: `/task making dashboard \| 18/12`. |
 | Friday 6 PM | Each open task's card is re-posted with a ping to its owner (the old card is removed, so there is only ever one card per task). |
+| 9 AM on a task's own due date | If a task is due on a day other than the check-in day (e.g. `/task report \| 15/12`), its card is re-posted with a ⏰ Due today header and a ping to the owner. |
 | Saturday 6 PM | Cards nobody answered are re-posted once more. |
 | 9 AM, 7/3/1/0 days before | 🎓 Official school deadline reminder. Each reminder replaces the previous one for that deadline. |
 

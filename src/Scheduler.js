@@ -55,6 +55,17 @@ function tickGroup_(db, chat, now) {
       else if (schedule.deadlines.includes(days)) postDeadlineNote_(db, item, now, 'd' + days, true);
     }
   }
+  // Team tasks with their own due date: ping the owner at DEADLINE_TIME on that day.
+  // Tasks due on the check-in day are covered by the check-in itself.
+  if (Utilities.formatDate(new Date(now), ZONE, 'HH:mm') >= DEADLINE_TIME &&
+      DAYS[new Date(today).getUTCDay()] !== schedule.check.slice(0, 3)) {
+    for (const task of openTasks_(db, chat)) {
+      const key = 'due:' + task.id + ':' + task.due;
+      if (task.due !== today || db.get('ScheduledJobs', key)) continue;
+      db.put('ScheduledJobs', key, {kind:'schedule', state:'sent', at:now});
+      postCard_(db, task, now, {ping:true, background:true});
+    }
+  }
   for (const [key, state] of db.all('ConversationStates')) {
     if (state.expires && state.expires <= now && key.startsWith(chat + ':')) closePrompt_(db, chat, key, '');
   }
